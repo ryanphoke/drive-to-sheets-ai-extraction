@@ -201,6 +201,32 @@ def test_bad_credentials_stop_the_run_and_leave_files(env):
     assert first in drive.in_folder("inbox")
 
 
+def test_summary_lists_files_sent_to_review_for_notifications(env):
+    pipeline, _, _, _ = env
+
+    summary = pipeline.run_once()
+
+    expected = {n for n, (s, _) in EXPECTED_OUTCOMES.items() if s == "needs_review"}
+    assert {item.file_name for item in summary.review_items} == expected
+    brightline = next(i for i in summary.review_items if i.file_name.startswith("invoice_brightline"))
+    assert "Totals don't add up" in brightline.reason
+    assert brightline.link.startswith("https://drive.google.com/file/d/")
+    assert pipeline.run_once().review_items == []  # nothing new, nothing to notify
+
+
+def test_max_files_per_run_takes_the_oldest_first(env):
+    pipeline, drive, _, _ = env
+    pipeline.max_files_per_run = 4
+
+    first = pipeline.run_once()
+
+    assert sum(first.counts.values()) == 4
+    assert len(drive.in_folder("inbox")) == len(EXPECTED_OUTCOMES) - 4
+    pipeline.run_once()
+    pipeline.run_once()
+    assert drive.in_folder("inbox") == []
+
+
 def test_json_state_backend(env, tmp_path):
     pipeline, drive, _, _ = env
     pipeline.state = JsonFileState(tmp_path / "state.json")

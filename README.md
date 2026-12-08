@@ -1,10 +1,21 @@
 # Google Drive to Google Sheets AI Document Extraction (Claude)
 
+[![tests](https://github.com/ryanphoke/drive-to-sheets-ai-extraction/actions/workflows/tests.yml/badge.svg)](https://github.com/ryanphoke/drive-to-sheets-ai-extraction/actions/workflows/tests.yml)
+![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+
 Drop PDFs (invoices, client intake forms, letters) into a Google Drive folder. A few
 minutes later each one is a row in a Google Sheet, and the file has been moved to a
 **Processed** folder. Anything that can't be trusted (a total that doesn't add up, a
 form with no name, a file that isn't a document at all) goes to **Needs review** with
-the reason written down.
+the reason written down, and someone gets a Slack message or email about it.
+
+**About 3 cents per document** · runs on your computer or in Google Cloud ·
+[adapts to your own document types](docs/CUSTOMIZING.md)
+
+<!-- Demo GIF: save it as docs/images/demo.gif, then replace this comment with:
+![Demo: PDFs dropped into Drive become rows in Google Sheets](docs/images/demo.gif)
+-->
 
 **Before:** a folder of PDFs
 
@@ -50,6 +61,10 @@ flowchart LR
 - **Recovers from failures**: a rate limit or network error leaves the file in the
   inbox for the next poll (up to 3 tries). A crash between writing the row and moving
   the file never produces a duplicate row.
+- **Tells someone**: when files go to *Needs review*, it sends one Slack message or
+  email per batch, listing each file and the reason.
+- **Runs anywhere**: on an office computer, or as a scheduled Google Cloud job that
+  needs no machine left on and no key file ([docs/DEPLOY.md](docs/DEPLOY.md)).
 - **Safe to write to Sheets**: text from a PDF can't turn into a spreadsheet formula,
   and IDs like `00123` keep their leading zeros.
 
@@ -64,8 +79,9 @@ flowchart LR
 | Line items (count + detail) | Household size, referral source | Summary (1–2 sentences) |
 | Notes | Emergency contact + phone, consent signed | Action required? Deadline |
 
-Change the fields in [src/drive_extractor/schema.py](src/drive_extractor/schema.py) and
-the rules in [src/drive_extractor/validation.py](src/drive_extractor/validation.py).
+Need different fields, or receipts, W-9s or purchase orders?
+[docs/CUSTOMIZING.md](docs/CUSTOMIZING.md) shows how to add a field or a whole document
+type in two files.
 
 ---
 
@@ -273,6 +289,7 @@ Checking setup...
   [ OK ] 0 PDF(s) waiting in the inbox
   [ OK ] Spreadsheet: Document Intake (tabs ready)
   [ OK ] Claude API reachable, model claude-opus-5-5
+  [ OK ] Needs-review notifications: off (optional, see README)
 
 All checks passed. Start it with: python -m drive_extractor run
 ```
@@ -311,6 +328,9 @@ end up in *Processed* and four in *Needs review*:
 
 ### Running it all the time
 
+- **Google Cloud (recommended for clients):** a Cloud Run job that Cloud Scheduler
+  starts every few minutes. No computer stays on, and no key file is needed in the
+  cloud. Step-by-step: [docs/DEPLOY.md](docs/DEPLOY.md).
 - **Simplest:** leave `python -m drive_extractor run` running on an always-on machine.
 - **Linux/macOS cron**, every 5 minutes:
   ```cron
@@ -355,6 +375,27 @@ What sends a file to *Needs review*:
 Warnings (line items that don't sum to the subtotal, a letter that asks for action with
 no deadline) are written to the Log, but the file still counts as processed.
 
+### Getting notified
+
+When a polling pass sends anything to *Needs review*, the program sends **one** message
+listing each file (as a link) and its reason. Set up either or both:
+
+- **Slack:** create an *Incoming Webhook* for a channel
+  (<https://api.slack.com/messaging/webhooks>) and put its URL in `.env` as
+  `SLACK_WEBHOOK_URL`.
+- **Email:** set `NOTIFY_EMAIL_TO` and the `SMTP_*` settings in `.env`. For Gmail use
+  `SMTP_HOST=smtp.gmail.com`, your address as `SMTP_USERNAME`, and an
+  [app password](https://myaccount.google.com/apppasswords) as `SMTP_PASSWORD`. Your
+  normal password won't work.
+
+Then send a test message:
+
+```bash
+python -m drive_extractor test-notify
+```
+
+A failed notification is logged and never stops files from being processed.
+
 ---
 
 ## Configuration
@@ -363,7 +404,7 @@ All settings live in `.env`; see [.env.example](.env.example).
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `GOOGLE_SERVICE_ACCOUNT_FILE` | (required) | Path to the JSON key |
+| `GOOGLE_SERVICE_ACCOUNT_FILE` | (required locally) | Path to the JSON key. Not used on Cloud Run |
 | `INBOX_FOLDER_ID` | (required) | Folder URL or ID |
 | `SPREADSHEET_ID` | (required) | Sheet URL or ID |
 | `PROCESSED_FOLDER_ID`, `NEEDS_REVIEW_FOLDER_ID` | subfolders of the inbox | Use folders elsewhere |
@@ -373,15 +414,31 @@ All settings live in `.env`; see [.env.example](.env.example).
 | `CLAUDE_REFUSAL_FALLBACK` | `true` | If a safety filter declines a document, retry it on another model in the same call |
 | `POLL_INTERVAL_SECONDS` | `180` | Seconds between polls (minimum 30) |
 | `MAX_ATTEMPTS` | `3` | Temporary failures before a file goes to *Needs review* |
+| `MAX_FILES_PER_RUN` | `0` (no limit) | Process at most this many files per poll; the rest wait for the next one |
+| `SLACK_WEBHOOK_URL` | (off) | Slack Incoming Webhook for *Needs review* messages |
+| `NOTIFY_EMAIL_TO` | (off) | Comma-separated addresses for *Needs review* emails |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD` | port `587` | Mail server for those emails (port 465 uses SSL) |
+| `NOTIFY_EMAIL_FROM` | `SMTP_USERNAME` | Sender address |
 | `STATE_BACKEND` | `sheet` | `sheet` (hidden `_state` tab) or `file` (`STATE_FILE`) |
 | `LOG_FILE` | `logs/drive_extractor.log` | Rotating log file. Leave empty for console only |
 | `LOG_LEVEL` | `INFO` | `DEBUG` shows more |
 
 ### Cost
 
-Each document is one Claude request. A one-page document is a few thousand input
-tokens. To estimate, run `extract` on a typical file and check the token count it
-prints against the per-token rates on Anthropic's pricing page.
+Each document is one Claude request. Measured on the nine sample PDFs with
+`claude-opus-5-5` at medium effort:
+
+| | Per document (average) |
+|---|---|
+| Input tokens | about 5,000 |
+| Output tokens | about 400 |
+| **Cost** | **about $0.03** |
+
+That's roughly **$30 per 1,000 one-page documents**, at Claude Opus 5.5 rates of $4 per
+million input tokens and $20 per million output tokens (December 2026). Longer documents
+cost proportionally more. `extract` prints the token count for any file you want to
+price. The Google side is free when run locally, and usually within the free tiers on
+Google Cloud ([docs/DEPLOY.md](docs/DEPLOY.md#cost)).
 
 ---
 
@@ -427,7 +484,7 @@ Regenerate the samples with `python scripts/make_sample_pdfs.py`.
 
 ```
 src/drive_extractor/
-  cli.py            check / run / extract commands
+  cli.py            check / run / extract / test-notify commands
   pipeline.py       one polling pass: decide -> write -> record -> move
   extractor.py      Claude request (PDF in, structured JSON out) and error handling
   schema.py         the fields to extract and the Sheet columns
@@ -435,11 +492,14 @@ src/drive_extractor/
   drive.py          Drive: list, download, move, find/create folders
   sheets.py         Sheets: tabs, rows, formula-safe cells
   state.py          processed-file tracking (hidden tab or JSON file)
+  notify.py         Slack / email messages for Needs review
   config.py         settings from .env
 samples/            10 sample documents (fictional organizations and people)
 scripts/            sample and placeholder-image generators
 tests/              offline test suite + opt-in live Claude test
-docs/               screenshots and the screenshot checklist
+docs/               Cloud deployment, customizing guide, screenshots
+Dockerfile          container for the Cloud Run job
+.github/workflows/  runs the tests on every push
 ```
 
 ## Security notes
@@ -452,3 +512,9 @@ docs/               screenshots and the screenshot checklist
   your organization's data policies before processing sensitive records.
 - Extracted text is always written to the Sheet as plain text, so a malicious PDF
   can't inject a spreadsheet formula.
+- On Google Cloud there is no key file at all, and the Claude key lives in Secret
+  Manager.
+
+## License
+
+[MIT](LICENSE)

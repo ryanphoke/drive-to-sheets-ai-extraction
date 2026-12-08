@@ -42,3 +42,22 @@ Upload everything in `samples/` to the inbox first.
 
 For a before/after pair that tells the story at a glance, take `before-drive-inbox.png`
 and `after-sheet-invoices.png` at the same size.
+
+## Demo GIF (`demo.gif`)
+
+The single most effective portfolio asset. Aim for 15–30 seconds and under 8 MB, so
+GitHub shows it inline.
+
+1. Arrange Drive and the Sheet side by side, or plan to switch tabs.
+2. Record with [ScreenToGif](https://www.screentogif.com/) (free, Windows) at 10–15 fps.
+3. Show: dragging the sample PDFs into the inbox → running
+   `python -m drive_extractor run --once` (speed this part up in the editor) → the
+   Invoices tab filling in → the Needs review folder.
+4. Save it as `docs/images/demo.gif` and replace the `<!-- Demo GIF ... -->` comment near
+   the top of the README with the image line inside it.
+
+## GitHub social preview
+
+**Settings → General → Social preview → Edit**: upload a 1280×640 image, for example
+`after-sheet-invoices.png` on a plain background with the project title. It's the
+picture shown when the repo link is shared on Upwork, LinkedIn or Slack.

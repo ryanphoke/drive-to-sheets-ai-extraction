@@ -4,6 +4,7 @@
     python -m drive_extractor run            poll forever (every POLL_INTERVAL_SECONDS)
     python -m drive_extractor run --once     one pass, for cron / Task Scheduler
     python -m drive_extractor extract FILE   try the extraction on a local PDF (no Google needed)
+    python -m drive_extractor test-notify    send a test Slack/email notification
 """
 
 from __future__ import annotations
@@ -19,6 +20,8 @@ from pathlib import Path
 import anthropic
 import gspread
 from dotenv import load_dotenv
+import google.auth
+import google.auth.exceptions
 from google.auth.exceptions import RefreshError, TransportError
 from google.auth.transport.requests import Request as GoogleAuthRequest
 from google.oauth2 import service_account
@@ -28,6 +31,7 @@ from .config import ConfigError, Settings
 from .drive import DriveClient
 from .extractor import ClaudeExtractor, FatalExtractionError
 from .logging_setup import setup_logging
+from .notify import Notifier, ReviewItem
 from .pipeline import Folders, Pipeline
 from .sheets import SheetWriter
 from .state import JsonFileState, SheetState
@@ -39,17 +43,34 @@ SCOPES = ["https://www.googleapis.com/auth/drive", "https://www.googleapis.com/a
 
 
 def load_credentials(settings: Settings):
+    """Google credentials from the JSON key file, or from the environment when none is set.
+
+    Returns (credentials, a label saying which identity is in use).
+    """
+    if settings.service_account_file is None:
+        # On Cloud Run the job signs in as the service account it runs as.
+        creds, _project = google.auth.default(scopes=SCOPES)
+        return creds, "service account of this environment"
     if not settings.service_account_file.exists():
         raise ConfigError(f"Service account key not found: {settings.service_account_file}")
-    return service_account.Credentials.from_service_account_file(str(settings.service_account_file), scopes=SCOPES)
+    try:
+        email = json.loads(settings.service_account_file.read_text(encoding="utf-8"))["client_email"]
+    except (ValueError, KeyError) as exc:
+        raise ConfigError(f"{settings.service_account_file} is not a service account key file") from exc
+    creds = service_account.Credentials.from_service_account_file(str(settings.service_account_file), scopes=SCOPES)
+    return creds, email
 
 
 def make_extractor(model: str, effort: str, fallback: bool) -> ClaudeExtractor:
     return ClaudeExtractor(model=model, effort=effort, refusal_fallback=fallback)
 
 
+def make_notifier(settings: Settings) -> Notifier:
+    return Notifier(settings.slack_webhook_url, settings.smtp, settings.spreadsheet_url)
+
+
 def build_pipeline(settings: Settings) -> Pipeline:
-    creds = load_credentials(settings)
+    creds, _identity = load_credentials(settings)
     drive = DriveClient(creds)
     spreadsheet = gspread.authorize(creds).open_by_key(settings.spreadsheet_id)
     sheets = SheetWriter(spreadsheet)
@@ -62,13 +83,17 @@ def build_pipeline(settings: Settings) -> Pipeline:
         or drive.find_or_create_folder("Needs review", settings.inbox_folder_id),
     )
     extractor = make_extractor(settings.claude_model, settings.claude_effort, settings.claude_refusal_fallback)
-    return Pipeline(drive, sheets, extractor, state, folders, max_attempts=settings.max_attempts)
+    return Pipeline(drive, sheets, extractor, state, folders, max_attempts=settings.max_attempts,
+                    max_files_per_run=settings.max_files_per_run)
 
 
 # --------------------------------------------------------------------------- run
 
 def cmd_run(settings: Settings, once: bool) -> int:
     pipeline = build_pipeline(settings)
+    notifier = make_notifier(settings)
+    if notifier.channels:
+        log.info("Needs-review notifications: %s", ", ".join(notifier.channels))
     if once:
         log.info("Single pass over Drive folder %s", settings.inbox_folder_id)
     else:
@@ -78,6 +103,7 @@ def cmd_run(settings: Settings, once: bool) -> int:
         try:
             summary = pipeline.run_once()
             log.info("Poll complete: %s", summary)
+            notifier.notify_review(summary.review_items)
             if once:
                 return 1 if summary.counts.get("error") else 0
         except FatalExtractionError as exc:
@@ -120,16 +146,21 @@ def cmd_check(settings: Settings) -> int:
     failures = 0
 
     try:
-        creds = load_credentials(settings)
-        email = json.loads(settings.service_account_file.read_text(encoding="utf-8"))["client_email"]
-        _ok(f"Service account key loaded: {email}")
-    except (ConfigError, ValueError, KeyError) as exc:
+        creds, email = load_credentials(settings)
+        _ok(f"Service account key loaded: {email}" if settings.service_account_file
+            else "Using this environment's Google identity (no key file)")
+    except ConfigError as exc:
         _fail(str(exc), "Download a JSON key for the service account (README step 4) and set GOOGLE_SERVICE_ACCOUNT_FILE.")
+        return 1
+    except google.auth.exceptions.DefaultCredentialsError as exc:
+        _fail(f"No Google credentials: {exc}", "Set GOOGLE_SERVICE_ACCOUNT_FILE (README step 4).")
         return 1
 
     try:
         creds.refresh(GoogleAuthRequest())
         _ok("Google accepted the service account key")
+        if not settings.service_account_file:
+            email = getattr(creds, "service_account_email", None) or email
     except RefreshError as exc:
         _fail(f"Google rejected the service account key: {exc.args[0] if exc.args else exc}",
               "The key or service account may have been deleted or disabled. Create a new JSON key "
@@ -198,6 +229,10 @@ def cmd_check(settings: Settings) -> int:
         message = "No Claude credentials found" if "authentication method" in str(exc) else f"Claude API: {exc}"
         _fail(message, "Run `ant auth login`, or set ANTHROPIC_API_KEY in .env (README step 9).")
 
+    channels = make_notifier(settings).channels
+    _ok(f"Needs-review notifications: {', '.join(channels)} (send a test with: python -m drive_extractor test-notify)"
+        if channels else "Needs-review notifications: off (optional, see README)")
+
     print("\nAll checks passed. Start it with: python -m drive_extractor run" if not failures
           else f"\n{failures} check(s) failed.")
     return 0 if not failures else 1
@@ -239,6 +274,35 @@ def cmd_extract(path: Path) -> int:
     return 0 if validation.ok else 1
 
 
+def cmd_test_notify(settings: Settings) -> int:
+    notifier = make_notifier(settings)
+    if not notifier.channels:
+        print("No notifications are set up. Set SLACK_WEBHOOK_URL and/or NOTIFY_EMAIL_TO (see README).")
+        return 1
+    example = ReviewItem(
+        "example_invoice.pdf",
+        settings.spreadsheet_url,
+        "Test notification from drive_extractor: nothing needs doing.",
+    )
+    # Send directly (not through notify_review) so a failure is shown here, not just logged.
+    failures = 0
+    if notifier.slack_webhook_url:
+        try:
+            notifier._send_slack([example])
+            print("  [ OK ] Slack message sent")
+        except Exception as exc:
+            failures += 1
+            print(f"  [FAIL] Slack: {exc}")
+    if notifier.smtp:
+        try:
+            notifier._send_email([example])
+            print(f"  [ OK ] Email sent to {', '.join(notifier.smtp.recipients)}")
+        except Exception as exc:
+            failures += 1
+            print(f"  [FAIL] Email: {exc}")
+    return 1 if failures else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="drive_extractor", description="Google Drive PDFs -> Claude -> Google Sheets")
     parser.add_argument("--env-file", default=".env", help="settings file (default: .env)")
@@ -246,6 +310,7 @@ def main(argv: list[str] | None = None) -> int:
     run = sub.add_parser("run", help="poll the inbox folder")
     run.add_argument("--once", action="store_true", help="do a single pass and exit")
     sub.add_parser("check", help="verify Google and Claude setup")
+    sub.add_parser("test-notify", help="send a test Slack/email notification")
     extract = sub.add_parser("extract", help="extract fields from a local PDF and print them")
     extract.add_argument("pdf", type=Path)
     args = parser.parse_args(argv)
@@ -264,6 +329,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "check":
         setup_logging("WARNING")
         return cmd_check(settings)
+    if args.command == "test-notify":
+        setup_logging("WARNING")
+        return cmd_test_notify(settings)
 
     setup_logging(settings.log_level, settings.log_file)
     try:
@@ -276,6 +344,10 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     except gspread.exceptions.SpreadsheetNotFound:
         log.error("Spreadsheet %s not found. Run `check` for details.", settings.spreadsheet_id)
+        return 2
+    except google.auth.exceptions.DefaultCredentialsError as exc:
+        log.error("No Google credentials: set GOOGLE_SERVICE_ACCOUNT_FILE, or run on Cloud Run "
+                  "with a service account attached (%s)", exc)
         return 2
     except KeyboardInterrupt:
         log.info("Stopped")

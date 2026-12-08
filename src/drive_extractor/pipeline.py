@@ -25,6 +25,7 @@ from googleapiclient.errors import HttpError
 
 from .drive import DriveClient, DriveFile, DriveTransientError
 from .extractor import ClaudeExtractor, FatalExtractionError, TransientExtractionError
+from .notify import ReviewItem
 from .sheets import SheetsTransientError, SheetWriter
 from .state import StateEntry, StateStore
 from .validation import validate_extraction
@@ -46,6 +47,7 @@ class Folders:
 @dataclass
 class RunSummary:
     counts: Counter = field(default_factory=Counter)
+    review_items: list[ReviewItem] = field(default_factory=list)  # files sent to Needs review this pass
 
     def __str__(self) -> str:
         if not self.counts:
@@ -70,6 +72,7 @@ class Pipeline:
         folders: Folders,
         max_attempts: int = 3,
         clock: Callable[[], datetime] = datetime.now,
+        max_files_per_run: int = 0,
     ) -> None:
         self.drive = drive
         self.sheets = sheets
@@ -78,7 +81,9 @@ class Pipeline:
         self.folders = folders
         self.max_attempts = max_attempts
         self.clock = clock
+        self.max_files_per_run = max_files_per_run  # 0 = no limit
         self._attempts: Counter = Counter()  # transient failures per file ID, this process only
+        self._review_items: list[ReviewItem] = []
 
     def _now(self) -> str:
         return self.clock().strftime("%Y-%m-%d %H:%M:%S")
@@ -88,9 +93,14 @@ class Pipeline:
 
     def run_once(self) -> RunSummary:
         summary = RunSummary()
+        self._review_items = []
         files = self.drive.list_files(self.folders.inbox)
         if files:
             log.info("Found %d file(s) in the inbox", len(files))
+        if self.max_files_per_run and len(files) > self.max_files_per_run:
+            # Keeps a scheduled run short enough to finish before the next one starts.
+            log.info("Processing the oldest %d now; the rest on the next poll", self.max_files_per_run)
+            files = files[: self.max_files_per_run]
         for file in files:
             try:
                 result = self.process_file(file)
@@ -104,6 +114,7 @@ class Pipeline:
                 log.exception("%s: unexpected error", file.name)
                 result = "error"
             summary.counts[result] += 1
+        summary.review_items = list(self._review_items)
         return summary
 
     def _handle_transient(self, file: DriveFile, exc: Exception) -> str:
@@ -182,6 +193,7 @@ class Pipeline:
             log.info("%s: processed as %s -> Processed", file.name, outcome.doc_type)
         else:
             log.warning("%s: needs review -> %s", file.name, outcome.reason)
+            self._review_items.append(ReviewItem(file.name, file.link, outcome.reason))
         self._move(file, destination)
 
     def _move(self, file: DriveFile, destination: str) -> None:

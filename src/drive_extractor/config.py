@@ -9,6 +9,8 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from .notify import SmtpSettings
+
 # Accept a full Drive/Sheets URL as well as a bare ID: clients usually paste the URL.
 _ID_PATTERNS = (
     re.compile(r"/folders/([A-Za-z0-9_-]+)"),
@@ -40,7 +42,9 @@ def _bool(value: str | None, default: bool) -> bool:
 
 @dataclass
 class Settings:
-    service_account_file: Path
+    # None = use the environment's own Google identity (e.g. the service account a
+    # Cloud Run job runs as), so no key file is needed in the cloud.
+    service_account_file: Path | None
     inbox_folder_id: str
     spreadsheet_id: str
     processed_folder_id: str | None = None
@@ -54,14 +58,25 @@ class Settings:
     max_attempts: int = 3
     log_file: Path | None = Path("logs/drive_extractor.log")
     log_level: str = "INFO"
+    max_files_per_run: int = 0
+    slack_webhook_url: str | None = None
+    smtp: SmtpSettings | None = None
+
+    @property
+    def spreadsheet_url(self) -> str:
+        return f"https://docs.google.com/spreadsheets/d/{self.spreadsheet_id}"
 
     @classmethod
     def from_env(cls, env_file: str | None = ".env") -> "Settings":
         if env_file:
             load_dotenv(env_file)
-        missing = [k for k in ("GOOGLE_SERVICE_ACCOUNT_FILE", "INBOX_FOLDER_ID", "SPREADSHEET_ID") if not os.getenv(k)]
+        in_cloud = bool(os.getenv("CLOUD_RUN_JOB") or os.getenv("K_SERVICE"))
+        required = ("INBOX_FOLDER_ID", "SPREADSHEET_ID") if in_cloud else (
+            "GOOGLE_SERVICE_ACCOUNT_FILE", "INBOX_FOLDER_ID", "SPREADSHEET_ID")
+        missing = [k for k in required if not os.getenv(k)]
         if missing:
             raise ConfigError(f"Missing settings: {', '.join(missing)}. Copy .env.example to .env and fill it in.")
+        key_file = os.getenv("GOOGLE_SERVICE_ACCOUNT_FILE", "").strip()
 
         def optional_id(name: str) -> str | None:
             value = os.getenv(name, "").strip()
@@ -70,10 +85,11 @@ class Settings:
         state_backend = os.getenv("STATE_BACKEND", "sheet").strip().lower()
         if state_backend not in ("sheet", "file"):
             raise ConfigError("STATE_BACKEND must be 'sheet' or 'file'")
-        log_file = os.getenv("LOG_FILE", "logs/drive_extractor.log").strip()
+        # In the cloud, logs go to stdout (and from there to Cloud Logging), not a file.
+        log_file = os.getenv("LOG_FILE", "" if in_cloud else "logs/drive_extractor.log").strip()
 
         return cls(
-            service_account_file=Path(os.environ["GOOGLE_SERVICE_ACCOUNT_FILE"]).expanduser(),
+            service_account_file=Path(key_file).expanduser() if key_file else None,
             inbox_folder_id=extract_id(os.environ["INBOX_FOLDER_ID"]),
             spreadsheet_id=extract_id(os.environ["SPREADSHEET_ID"]),
             processed_folder_id=optional_id("PROCESSED_FOLDER_ID"),
@@ -87,4 +103,27 @@ class Settings:
             max_attempts=max(1, int(os.getenv("MAX_ATTEMPTS", "3"))),
             log_file=Path(log_file) if log_file else None,
             log_level=os.getenv("LOG_LEVEL", "INFO").strip().upper(),
+            max_files_per_run=max(0, int(os.getenv("MAX_FILES_PER_RUN", "0") or 0)),
+            slack_webhook_url=os.getenv("SLACK_WEBHOOK_URL", "").strip() or None,
+            smtp=_smtp_from_env(),
         )
+
+
+def _smtp_from_env() -> SmtpSettings | None:
+    recipients = tuple(a.strip() for a in os.getenv("NOTIFY_EMAIL_TO", "").split(",") if a.strip())
+    if not recipients:
+        return None
+    host = os.getenv("SMTP_HOST", "").strip()
+    username = os.getenv("SMTP_USERNAME", "").strip()
+    password = os.getenv("SMTP_PASSWORD", "")
+    missing = [n for n, v in (("SMTP_HOST", host), ("SMTP_USERNAME", username), ("SMTP_PASSWORD", password)) if not v]
+    if missing:
+        raise ConfigError(f"NOTIFY_EMAIL_TO is set, so these are needed too: {', '.join(missing)}")
+    return SmtpSettings(
+        host=host,
+        port=int(os.getenv("SMTP_PORT", "587") or 587),
+        username=username,
+        password=password,
+        sender=os.getenv("NOTIFY_EMAIL_FROM", "").strip() or username,
+        recipients=recipients,
+    )
