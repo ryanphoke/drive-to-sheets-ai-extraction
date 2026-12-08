@@ -1,0 +1,14 @@
+# secrets
+.env
+service-account*.json
+*-credentials.json
+
+# runtime
+state.json
+logs/
+.venv/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+build/
+dist/

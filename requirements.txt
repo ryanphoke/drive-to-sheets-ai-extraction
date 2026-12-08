@@ -1,0 +1,11 @@
+anthropic>=2.18
+google-api-python-client>=2.150
+google-auth>=2.35
+gspread>=6.1
+python-dotenv>=1.0
+requests>=2.31
+
+# development / tests
+pytest>=8
+fpdf2>=2.8
+pillow>=10

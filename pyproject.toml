@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "drive-extractor"
+version = "1.0.0"
+description = "Watch a Google Drive folder, extract fields from PDFs with Claude, write them to Google Sheets."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "anthropic>=2.18",
+    "google-api-python-client>=2.150",
+    "google-auth>=2.35",
+    "gspread>=6.1",
+    "python-dotenv>=1.0",
+    "requests>=2.31",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "fpdf2>=2.8", "pillow>=10"]
+
+[project.scripts]
+drive-extractor = "drive_extractor.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+markers = ["live: calls the real Claude API (set RUN_LIVE_CLAUDE=1)"]
