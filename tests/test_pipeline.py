@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 
 import pytest
@@ -189,6 +190,39 @@ def test_duplicate_upload_goes_to_review(env, samples_dir):
     reason = spreadsheet.worksheet("Log").records()[-1]["Reason"]
     assert "Duplicate of invoice_northwind_office_supply_INV-20417.pdf" in reason
     assert len(spreadsheet.worksheet("Invoices").records()) == 2
+
+
+def test_same_invoice_as_a_different_file_goes_to_review(env):
+    """A re-scan or re-export has different bytes, so the checksum misses it; vendor + number don't."""
+    pipeline, drive, spreadsheet, extractor = env
+    pipeline.run_once()
+    rescan = drive.add("scan_0042.pdf", b"%PDF-1.7 a different scan of the same paper invoice")
+    same = json.loads(json.dumps(extractor.responses["invoice_northwind_office_supply_INV-20417.pdf"]))
+    same["invoice"]["vendor_name"] = "NORTHWIND OFFICE SUPPLY"
+    same["invoice"]["invoice_number"] = "inv 20417"
+    extractor.responses["scan_0042.pdf"] = same
+
+    pipeline.run_once()
+
+    assert drive.files[rescan.id].folder == "needs_review"
+    reason = spreadsheet.worksheet("Log").records()[-1]["Reason"]
+    assert reason == ("Same vendor and invoice number as invoice_northwind_office_supply_INV-20417.pdf, "
+                      "already on the Invoices tab")
+    assert len(spreadsheet.worksheet("Invoices").records()) == 2
+
+
+def test_same_invoice_number_from_another_vendor_is_not_a_duplicate(env):
+    pipeline, drive, spreadsheet, extractor = env
+    pipeline.run_once()
+    other = drive.add("other_vendor.pdf", b"%PDF-1.7 another vendor")
+    data = json.loads(json.dumps(extractor.responses["invoice_greenleaf_catering_GL-1182.pdf"]))
+    data["invoice"]["invoice_number"] = "INV-20417"
+    extractor.responses["other_vendor.pdf"] = data
+
+    pipeline.run_once()
+
+    assert drive.files[other.id].folder == "processed"
+    assert len(spreadsheet.worksheet("Invoices").records()) == 3
 
 
 def test_bad_credentials_stop_the_run_and_leave_files(env):

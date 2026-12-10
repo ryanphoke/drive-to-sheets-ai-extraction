@@ -11,6 +11,7 @@ from gspread.exceptions import APIError, WorksheetNotFound
 
 from .config import ConfigError
 from .drive import DriveFile
+from .quickbooks import normalize_vendor
 from .schema import (
     COLUMN_WIDTHS,
     DEFAULT_COLUMN_WIDTH,
@@ -61,6 +62,17 @@ def to_cell(value: Any) -> Any:
     if ISO_DATE_RE.match(text):
         return text
     return "'" + text if text else ""
+
+
+def _match_key(value: Any) -> str:
+    """Invoice numbers compared ignoring case, spaces and punctuation: "INV 20417" matches "inv-20417"."""
+    return re.sub(r"[^a-z0-9]", "", str(value or "").lower().lstrip("'"))
+
+
+def _link_label(cell: str) -> str:
+    """The visible text of a =HYPERLINK(...) cell (Sheets returns it already; a formula is parsed)."""
+    match = re.match(r'=HYPERLINK\(".*?","(.*)"\)$', cell)
+    return match.group(1).replace('""', '"') if match else cell
 
 
 def _transient(exc: APIError) -> bool:
@@ -157,6 +169,32 @@ class SheetWriter:
             if _transient(exc):
                 raise SheetsTransientError(str(exc)) from exc
             raise
+
+    def find_invoice(self, vendor: str | None, number: str | None, exclude_file_id: str) -> str | None:
+        """The source file of an invoice already on the tab with the same vendor and number.
+
+        Catches the same invoice arriving twice as different files: re-scanned, re-exported,
+        or emailed and also dropped into Drive. Byte-identical copies are caught earlier, by
+        checksum. Returns None when either value is missing.
+        """
+        vendor_key, number_key = normalize_vendor(vendor or ""), _match_key(number)
+        if not vendor_key or not number_key:
+            return None
+        headers = headers_for("invoice")
+        ws = self._worksheet(TAB_NAMES["invoice"], headers)
+        try:
+            rows = ws.get_all_values()[1:]
+        except APIError as exc:
+            if _transient(exc):
+                raise SheetsTransientError(str(exc)) from exc
+            raise
+        v, n, f, s = (headers.index(h) for h in ("Vendor", "Invoice #", FILE_ID_HEADER, "Source File"))
+        for row in rows:
+            row = row + [""] * (len(headers) - len(row))
+            if (row[f] != exclude_file_id and _match_key(row[n]) == number_key
+                    and normalize_vendor(row[v].lstrip("'")) == vendor_key):
+                return _link_label(row[s]) or row[f]
+        return None
 
     def has_record(self, doc_type: str, file_id: str) -> bool:
         """True if this file already has a row, e.g. from a run that crashed before moving it."""

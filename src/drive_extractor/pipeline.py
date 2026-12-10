@@ -8,7 +8,9 @@ For each file the order is:
   5. mark it moved in state
 
 A crash between any two steps is safe: data rows are skipped if the file ID is already
-on the tab, and a file with a state entry is only moved, never re-extracted.
+on the tab, and a file with a state entry is only moved, never re-extracted. With
+QuickBooks turned on, invoices are posted as bills after the row is written; the
+exporter checks for an existing bill first, so a retry never posts one twice.
 Temporary errors (rate limits, network) leave the file in the inbox for the next poll;
 after MAX_ATTEMPTS of them it goes to "Needs review".
 """
@@ -26,6 +28,7 @@ from googleapiclient.errors import HttpError
 from .drive import DriveClient, DriveFile, DriveTransientError
 from .extractor import ClaudeExtractor, FatalExtractionError, TransientExtractionError
 from .notify import ReviewItem
+from .quickbooks import BillExporter, QuickBooksExportError, QuickBooksSetupError, QuickBooksTransientError
 from .sheets import SheetsTransientError, SheetWriter
 from .state import StateEntry, StateStore
 from .validation import validate_extraction
@@ -34,7 +37,8 @@ log = logging.getLogger(__name__)
 
 PROCESSED = "processed"
 NEEDS_REVIEW = "needs_review"
-TRANSIENT_ERRORS = (DriveTransientError, SheetsTransientError, TransientExtractionError)
+TRANSIENT_ERRORS = (DriveTransientError, SheetsTransientError, TransientExtractionError, QuickBooksTransientError)
+FATAL_ERRORS = (FatalExtractionError, QuickBooksSetupError)  # every file would fail the same way
 
 
 @dataclass
@@ -73,7 +77,9 @@ class Pipeline:
         max_attempts: int = 3,
         clock: Callable[[], datetime] = datetime.now,
         max_files_per_run: int = 0,
+        accounting: BillExporter | None = None,
     ) -> None:
+        self.accounting = accounting  # optional: post invoices to QuickBooks as bills
         self.drive = drive
         self.sheets = sheets
         self.extractor = extractor
@@ -106,8 +112,8 @@ class Pipeline:
                 result = self.process_file(file)
             except TRANSIENT_ERRORS as exc:
                 result = self._handle_transient(file, exc)
-            except FatalExtractionError:
-                raise  # bad credentials: every file would fail the same way
+            except FATAL_ERRORS:
+                raise  # bad credentials or settings: every file would fail the same way
             except Exception:
                 # Unexpected (e.g. the service account can't move this file). Log it and
                 # carry on with the other files; this one is retried on the next poll.
@@ -177,9 +183,25 @@ class Pipeline:
         if not validation.ok:
             return Outcome(NEEDS_REVIEW, validation.reason(), validation.doc_type)
 
+        record = validation.record
+        if validation.doc_type == "invoice":
+            same = self.sheets.find_invoice(record.get("vendor_name"), record.get("invoice_number"), file.id)
+            if same:
+                return Outcome(NEEDS_REVIEW, f"Same vendor and invoice number as {same}, already on the Invoices tab",
+                               validation.doc_type)
+
         if not self.sheets.has_record(validation.doc_type, file.id):
-            self.sheets.append_record(validation.doc_type, validation.record, file, self._now())
+            self.sheets.append_record(validation.doc_type, record, file, self._now())
         reason = "OK" + (f" (warnings: {'; '.join(validation.warnings)})" if validation.warnings else "")
+
+        if self.accounting and validation.doc_type == "invoice":
+            # The row is already on the Sheet, so a retry after a temporary error only
+            # re-tries this step, and the exporter never posts the same invoice twice.
+            try:
+                reason += "; " + self.accounting.export_invoice(record, file.name, file.link)
+            except QuickBooksExportError as exc:
+                return Outcome(NEEDS_REVIEW, f"On the Invoices tab, but not sent to {self.accounting.name}: {exc}",
+                               validation.doc_type)
         return Outcome(PROCESSED, reason, validation.doc_type)
 
     def _finish(self, file: DriveFile, outcome: Outcome) -> None:

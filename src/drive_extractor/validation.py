@@ -194,6 +194,10 @@ def _check_invoice(record: dict[str, Any], result: ValidationResult, today: date
         if isinstance(compare_to, float) and abs(items_sum - compare_to) > MONEY_TOLERANCE:
             result.warnings.append(f"Line items sum to {items_sum:.2f}, not {compare_to:.2f}")
 
+    # Kept for exporters (QuickBooks bill lines); not written to the Sheet.
+    record["line_items_detail"] = [
+        {"description": str(i.get("description") or "").strip(), "amount": a} for i, a in zip(items, amounts)
+    ]
     record["line_items_count"] = len(items)
     record["line_items_summary"] = "; ".join(
         f"{i.get('description', '').strip()} ({_fmt_amount(i.get('amount'))})" for i in items

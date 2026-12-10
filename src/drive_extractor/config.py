@@ -10,6 +10,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from .notify import SmtpSettings
+from .quickbooks import QuickBooksSettings
 
 # Accept a full Drive/Sheets URL as well as a bare ID: clients usually paste the URL.
 _ID_PATTERNS = (
@@ -61,6 +62,7 @@ class Settings:
     max_files_per_run: int = 0
     slack_webhook_url: str | None = None
     smtp: SmtpSettings | None = None
+    quickbooks: QuickBooksSettings | None = None
 
     @property
     def spreadsheet_url(self) -> str:
@@ -106,7 +108,36 @@ class Settings:
             max_files_per_run=max(0, int(os.getenv("MAX_FILES_PER_RUN", "0") or 0)),
             slack_webhook_url=os.getenv("SLACK_WEBHOOK_URL", "").strip() or None,
             smtp=_smtp_from_env(),
+            quickbooks=quickbooks_from_env(),
         )
+
+
+def quickbooks_from_env() -> QuickBooksSettings | None:
+    """QuickBooks export is on when QBO_REALM_ID is set."""
+    realm = os.getenv("QBO_REALM_ID", "").strip()
+    if not realm:
+        return None
+    token_file = Path(os.getenv("QBO_TOKEN_FILE", "qbo_token.json").strip() or "qbo_token.json")
+    needed = ["QBO_CLIENT_ID", "QBO_CLIENT_SECRET", "QBO_EXPENSE_ACCOUNT"]
+    if not token_file.exists():
+        needed.append("QBO_REFRESH_TOKEN")
+    missing = [n for n in needed if not os.getenv(n, "").strip()]
+    if missing:
+        raise ConfigError(f"QBO_REALM_ID is set, so these are needed too: {', '.join(missing)}")
+    environment = os.getenv("QBO_ENVIRONMENT", "sandbox").strip().lower()
+    if environment not in ("sandbox", "production"):
+        raise ConfigError("QBO_ENVIRONMENT must be 'sandbox' or 'production'")
+    return QuickBooksSettings(
+        client_id=os.environ["QBO_CLIENT_ID"].strip(),
+        client_secret=os.environ["QBO_CLIENT_SECRET"].strip(),
+        realm_id=realm,
+        refresh_token=os.getenv("QBO_REFRESH_TOKEN", "").strip(),
+        expense_account=os.environ["QBO_EXPENSE_ACCOUNT"].strip(),
+        environment=environment,
+        token_file=token_file,
+        create_vendors=_bool(os.getenv("QBO_CREATE_VENDORS"), True),
+        home_currency=os.getenv("QBO_HOME_CURRENCY", "USD").strip().upper() or "USD",
+    )
 
 
 def _smtp_from_env() -> SmtpSettings | None:

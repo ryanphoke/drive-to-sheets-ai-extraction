@@ -2,6 +2,7 @@
 .env
 service-account*.json
 *-credentials.json
+qbo_token.json*
 
 .git
 .github

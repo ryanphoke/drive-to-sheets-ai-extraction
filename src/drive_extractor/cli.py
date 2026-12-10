@@ -4,6 +4,8 @@
     python -m drive_extractor run            poll forever (every POLL_INTERVAL_SECONDS)
     python -m drive_extractor run --once     one pass, for cron / Task Scheduler
     python -m drive_extractor extract FILE   try the extraction on a local PDF (no Google needed)
+    python -m drive_extractor extract FILE --to-quickbooks
+                                             ...and post it to QuickBooks as a bill (QBO_* settings)
     python -m drive_extractor test-notify    send a test Slack/email notification
 """
 
@@ -27,12 +29,13 @@ from google.auth.transport.requests import Request as GoogleAuthRequest
 from google.oauth2 import service_account
 from googleapiclient.errors import HttpError
 
-from .config import ConfigError, Settings
+from .config import ConfigError, Settings, quickbooks_from_env
 from .drive import DriveClient
 from .extractor import ClaudeExtractor, FatalExtractionError
 from .logging_setup import setup_logging
 from .notify import Notifier, ReviewItem
 from .pipeline import Folders, Pipeline
+from .quickbooks import BillExporter, QuickBooksClient, QuickBooksError, QuickBooksSetupError
 from .sheets import SheetWriter
 from .state import JsonFileState, SheetState
 from .validation import validate_extraction
@@ -65,6 +68,10 @@ def make_extractor(model: str, effort: str, fallback: bool) -> ClaudeExtractor:
     return ClaudeExtractor(model=model, effort=effort, refusal_fallback=fallback)
 
 
+def make_exporter(qbo) -> BillExporter | None:
+    return BillExporter(QuickBooksClient(qbo), qbo) if qbo else None
+
+
 def make_notifier(settings: Settings) -> Notifier:
     return Notifier(settings.slack_webhook_url, settings.smtp, settings.spreadsheet_url)
 
@@ -84,7 +91,7 @@ def build_pipeline(settings: Settings) -> Pipeline:
     )
     extractor = make_extractor(settings.claude_model, settings.claude_effort, settings.claude_refusal_fallback)
     return Pipeline(drive, sheets, extractor, state, folders, max_attempts=settings.max_attempts,
-                    max_files_per_run=settings.max_files_per_run)
+                    max_files_per_run=settings.max_files_per_run, accounting=make_exporter(settings.quickbooks))
 
 
 # --------------------------------------------------------------------------- run
@@ -94,6 +101,8 @@ def cmd_run(settings: Settings, once: bool) -> int:
     notifier = make_notifier(settings)
     if notifier.channels:
         log.info("Needs-review notifications: %s", ", ".join(notifier.channels))
+    if settings.quickbooks:
+        log.info("Invoices are posted to QuickBooks (%s) as bills", settings.quickbooks.environment)
     if once:
         log.info("Single pass over Drive folder %s", settings.inbox_folder_id)
     else:
@@ -108,6 +117,9 @@ def cmd_run(settings: Settings, once: bool) -> int:
                 return 1 if summary.counts.get("error") else 0
         except FatalExtractionError as exc:
             log.error("%s. Run `ant auth login` or set ANTHROPIC_API_KEY, then try again.", exc)
+            return 2
+        except QuickBooksSetupError as exc:
+            log.error("QuickBooks: %s", exc)
             return 2
         except RefreshError as exc:
             log.error("Google rejected the service account key (%s). Run `check` for details.", exc)
@@ -229,6 +241,15 @@ def cmd_check(settings: Settings) -> int:
         message = "No Claude credentials found" if "authentication method" in str(exc) else f"Claude API: {exc}"
         _fail(message, "Run `ant auth login`, or set ANTHROPIC_API_KEY in .env (README step 9).")
 
+    if settings.quickbooks:
+        try:
+            _ok(make_exporter(settings.quickbooks).check())
+        except QuickBooksError as exc:
+            failures += 1
+            _fail(f"QuickBooks: {exc}", "Check the QBO_* settings (README, \"Send invoices to QuickBooks Online\").")
+    else:
+        _ok("QuickBooks export: off (optional, see README)")
+
     channels = make_notifier(settings).channels
     _ok(f"Needs-review notifications: {', '.join(channels)} (send a test with: python -m drive_extractor test-notify)"
         if channels else "Needs-review notifications: off (optional, see README)")
@@ -240,7 +261,7 @@ def cmd_check(settings: Settings) -> int:
 
 # --------------------------------------------------------------------------- extract
 
-def cmd_extract(path: Path) -> int:
+def cmd_extract(path: Path, to_quickbooks: bool = False) -> int:
     extractor = make_extractor(
         os.getenv("CLAUDE_MODEL", "claude-opus-5-5"),
         os.getenv("CLAUDE_EFFORT", "medium"),
@@ -258,6 +279,16 @@ def cmd_extract(path: Path) -> int:
         print(json.dumps({"status": "needs_review", "reason": result.error}, indent=2))
         return 1
     validation = validate_extraction(result.data or {})
+    quickbooks = None
+    if to_quickbooks and validation.ok and validation.doc_type == "invoice":
+        try:
+            exporter = make_exporter(quickbooks_from_env())
+            quickbooks = (exporter.export_invoice(validation.record, path.name, str(path.resolve())) if exporter
+                          else "not configured: set QBO_REALM_ID and the other QBO_* settings")
+        except (QuickBooksError, ConfigError) as exc:
+            quickbooks = f"not sent: {exc}"
+    elif to_quickbooks:
+        quickbooks = "not sent: only invoices that pass validation are posted"
     print(json.dumps(
         {
             "status": "processed" if validation.ok else "needs_review",
@@ -267,6 +298,7 @@ def cmd_extract(path: Path) -> int:
             "record": validation.record,
             "raw_extraction": result.data,
             "tokens": {"input": result.input_tokens, "output": result.output_tokens},
+            **({"quickbooks": quickbooks} if to_quickbooks else {}),
         },
         indent=2,
         default=str,
@@ -313,12 +345,14 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("test-notify", help="send a test Slack/email notification")
     extract = sub.add_parser("extract", help="extract fields from a local PDF and print them")
     extract.add_argument("pdf", type=Path)
+    extract.add_argument("--to-quickbooks", action="store_true",
+                         help="post a valid invoice to QuickBooks as a bill (needs the QBO_* settings)")
     args = parser.parse_args(argv)
 
     if args.command == "extract":
         load_dotenv(args.env_file)
         setup_logging(os.getenv("LOG_LEVEL", "WARNING"))
-        return cmd_extract(args.pdf)
+        return cmd_extract(args.pdf, args.to_quickbooks)
 
     try:
         settings = Settings.from_env(args.env_file)
@@ -341,6 +375,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     except RefreshError as exc:
         log.error("Google rejected the service account key (%s). Run `check` for details.", exc)
+        return 2
+    except QuickBooksSetupError as exc:
+        log.error("QuickBooks: %s", exc)
         return 2
     except gspread.exceptions.SpreadsheetNotFound:
         log.error("Spreadsheet %s not found. Run `check` for details.", settings.spreadsheet_id)

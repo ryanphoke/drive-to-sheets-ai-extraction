@@ -4,8 +4,9 @@
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-Drop PDFs (invoices, client intake forms, letters) into a Google Drive folder. A few
-minutes later each one is a row in a Google Sheet, and the file has been moved to a
+Drop PDFs (invoices, client intake forms, letters) into a Google Drive folder, or email
+them to an address you choose. A few minutes later each one is a row in a Google Sheet,
+invoices can be posted to **QuickBooks Online** as bills, and the file has been moved to a
 **Processed** folder. Anything that can't be trusted (a total that doesn't add up, a
 form with no name, a file that isn't a document at all) goes to **Needs review** with
 the reason written down, and someone gets a Slack message or email about it.
@@ -35,11 +36,14 @@ the reason written down, and someone gets a Slack message or email about it.
 
 ```mermaid
 flowchart LR
+    M[Gmail label<br/>optional] -->|Apps Script, every 5 min| A
     A[Drive inbox folder] -->|poll every 3 min| B[Download new PDF]
     B --> C[Claude reads the PDF<br/>returns fixed JSON fields]
-    C --> D{Validate}
+    C --> D{Validate +<br/>duplicate check}
     D -->|OK| E[Row on Invoices / Intake Forms / Letters tab]
+    E -->|invoices, optional| Q[QuickBooks Online bill]
     E --> F[Move to Processed]
+    Q --> F
     D -->|problem| G[Reason on Log tab]
     G --> H[Move to Needs review]
 ```
@@ -54,15 +58,26 @@ flowchart LR
   least one way to be contacted, and so on.
 - **Sorts the files**: good ones to *Processed*, problem ones to *Needs review*, with
   the reason on the Sheet's **Log** tab and in the log file.
-- **Never processes a file twice**: each file ID is recorded in a hidden `_state` tab
-  in the Sheet (or a local JSON file). A file that comes back into the inbox is just
-  moved again, and an exact duplicate upload (same content, new name) goes to
-  *Needs review*.
+- **Catches duplicates**, so nothing is entered twice:
+  - **the same file again**: each file ID is recorded in a hidden `_state` tab (or a
+    local JSON file). A file that comes back into the inbox is just moved again.
+  - **an exact copy under another name**: same content, by checksum, goes to *Needs review*.
+  - **the same invoice as a different file**: a re-scan, a re-export, or a copy that
+    was emailed *and* dropped into Drive. Same vendor and invoice number as a row already
+    on the Invoices tab goes to *Needs review*. Case, spaces, punctuation and endings like
+    "Inc." are ignored, so `NORTHWIND OFFICE SUPPLY / inv 20417` matches
+    `Northwind Office Supply Co. / INV-20417`.
 - **Recovers from failures**: a rate limit or network error leaves the file in the
   inbox for the next poll (up to 3 tries). A crash between writing the row and moving
   the file never produces a duplicate row.
 - **Tells someone**: when files go to *Needs review*, it sends one Slack message or
   email per batch, listing each file and the reason.
+- **Takes email too** (optional): a short Apps Script in your Google account saves PDF
+  attachments from a Gmail label into the inbox folder. No server, no API keys
+  ([Email intake](#email-intake-gmail)).
+- **Posts invoices to QuickBooks Online** (optional): each valid invoice becomes a bill,
+  matched to the right vendor, itemized, and never posted twice
+  ([QuickBooks](#send-invoices-to-quickbooks-online)).
 - **Runs anywhere**: on an office computer, or as a scheduled Google Cloud job that
   needs no machine left on and no key file ([docs/DEPLOY.md](docs/DEPLOY.md)).
 - **Safe to write to Sheets**: text from a PDF can't turn into a spreadsheet formula,
@@ -370,6 +385,8 @@ What sends a file to *Needs review*:
 | Totals don't add up | `Totals don't add up: …` |
 | No contact details on a form | `No way to contact the client: both email and phone are missing` |
 | Exact duplicate of a processed file | `Duplicate of INV-20417.pdf, processed 2026-12-08 09:30:00` |
+| Same invoice, different file (vendor + invoice number) | `Same vendor and invoice number as INV-20417.pdf, already on the Invoices tab` |
+| QuickBooks couldn't take it (row is kept on the Sheet) | `On the Invoices tab, but not sent to QuickBooks: invoice is in CAD, the QuickBooks company uses USD` |
 | Repeated temporary errors | `Failed after 3 attempts: Claude rate limit reached` |
 
 Warnings (line items that don't sum to the subtotal, a letter that asks for action with
@@ -398,6 +415,112 @@ A failed notification is logged and never stops files from being processed.
 
 ---
 
+## Email intake (Gmail)
+
+Invoices usually arrive by email. Instead of saving each attachment by hand, a small
+Google Apps Script copies PDF attachments from a Gmail label into the inbox folder.
+From there they go through exactly the same steps as files dropped into Drive.
+
+It runs inside your own Google account, so there is no server, no API key and no OAuth
+app to set up. (A Python Gmail connector would need either a Google Workspace admin to
+grant domain-wide access, or an OAuth app whose tokens expire every 7 days until Google
+verifies it.)
+
+**Setup (about 5 minutes):**
+
+1. **Label the emails.** In Gmail, create a label named `Invoices`. Add a filter that
+   applies it, for example *To: `you+invoices@gmail.com`* → *Apply the label: Invoices*.
+   Then send or forward invoices to `you+invoices@gmail.com`. (Gmail delivers
+   `+anything` addresses to your normal inbox.) A filter on the vendors' addresses works
+   too.
+2. **Add the script.** Go to <https://script.google.com>, click **New project**, and
+   replace the code with [apps_script/gmail_to_drive.gs](apps_script/gmail_to_drive.gs).
+   At the top, set `INBOX_FOLDER_ID` to the inbox folder's URL. Save.
+3. **Try it.** Choose `importInvoiceEmails` in the function menu and click **Run**.
+   Google asks you to allow access to Gmail and Drive: this is your own script, so
+   click through ("Advanced" → "Go to … (unsafe)" appears because the script isn't
+   published). The execution log says how many PDFs were saved.
+4. **Schedule it.** Choose `installTrigger` and click **Run**. The import now runs
+   every 5 minutes.
+
+How it behaves:
+
+- Only **PDF** attachments are saved. Logos and inline images are ignored. A message
+  with no PDF is logged and skipped.
+- Each message is imported **once**. Finished threads get the label
+  `Invoices/Saved to Drive`, so you can see what was picked up. A reply in the same
+  thread with a new invoice is still imported.
+- Each saved file's Drive description records who sent it, when, and the subject line.
+- If a run stops part-way (Apps Script allows 6 minutes), the next run carries on.
+  If the same PDF were ever saved twice, the duplicate check above sends the copy to
+  *Needs review*.
+
+The script has its own tests, with Gmail and Drive faked:
+`node --test apps_script/gmail_to_drive.test.mjs`.
+
+---
+
+## Send invoices to QuickBooks Online
+
+Optional. With it on, every invoice that passes validation is also posted to
+QuickBooks Online as a **bill**, ready to pay:
+
+- **Vendor:** matched to an existing QuickBooks vendor by name, ignoring case,
+  punctuation and endings like "Inc." or "Co.". A new vendor is created if none matches
+  (set `QBO_CREATE_VENDORS=false` to send those invoices to *Needs review* instead).
+- **Lines:** one bill line per invoice line item, plus a "Sales tax" line, when the
+  items add up to the total to the cent. Otherwise there is one line for the total.
+  Lines are booked to the expense account you choose.
+- **Never posted twice:** before creating a bill it looks for one with the same
+  invoice number and vendor. A retry after a crash or a network error finds it instead
+  of creating another.
+- **Bill number, date and due date** come from the invoice. The bill's memo links back
+  to the PDF.
+- **Not posted (sent to *Needs review*, row kept on the Sheet):** an invoice in another
+  currency than the company's, a vendor that doesn't exist when creating vendors is
+  off, or a bill QuickBooks rejects (for example, a date in a closed period).
+  QuickBooks' own error message is copied to the Log tab.
+- **Stops the run** if the QuickBooks credentials or the expense account are wrong, so
+  nothing piles up in *Needs review*.
+
+**Setup (about 15 minutes, free):**
+
+1. **Create a developer account and app.** Sign in at
+   <https://developer.intuit.com>, then **Dashboard** → **Create an app** →
+   **QuickBooks Online and Payments**, with the scope `com.intuit.quickbooks.accounting`.
+   A **sandbox company** with sample data is created for you. Try everything there first.
+2. **Copy the keys.** Under the app's **Keys and credentials** (Development), copy the
+   **Client ID** and **Client Secret** into `.env` as `QBO_CLIENT_ID` and
+   `QBO_CLIENT_SECRET`.
+3. **Get a refresh token.** Open the **OAuth 2.0 Playground**
+   (<https://developer.intuit.com/app/developer/playground>). Choose your app and the
+   *Accounting* scope, click **Get authorization code**, connect the sandbox company,
+   then **Get tokens**. Copy the **Realm ID** into `QBO_REALM_ID` and the
+   **Refresh Token** into `QBO_REFRESH_TOKEN`.
+4. **Choose the expense account.** Set `QBO_EXPENSE_ACCOUNT` to the exact name of an
+   expense account in the company, for example `Office Expenses`, or to its ID.
+5. **Check and try it:**
+
+   ```bash
+   python -m drive_extractor check
+   python -m drive_extractor extract samples/invoice_northwind_office_supply_INV-20417.pdf --to-quickbooks
+   ```
+
+   `check` prints the company name and the account. `extract --to-quickbooks` posts one
+   sample invoice and prints the bill number. Open **Expenses → Bills** in the sandbox company
+   (or search for the invoice number) to see it. Run the same command again: it reports that the bill already exists.
+
+QuickBooks replaces the refresh token from time to time and the old one then stops
+working, so the program saves the latest one to `QBO_TOKEN_FILE` (`qbo_token.json`).
+Keep that file with the program, and out of git (it's in `.gitignore`). On Cloud Run the
+container's disk isn't kept between runs, so run QuickBooks export from a computer or VM
+for now, or store the token in Secret Manager (not built yet).
+
+For a real company, create **Production** keys in the developer portal, connect the real
+company in the Playground, and set `QBO_ENVIRONMENT=production`.
+
+---
+
 ## Configuration
 
 All settings live in `.env`; see [.env.example](.env.example).
@@ -419,6 +542,14 @@ All settings live in `.env`; see [.env.example](.env.example).
 | `NOTIFY_EMAIL_TO` | (off) | Comma-separated addresses for *Needs review* emails |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD` | port `587` | Mail server for those emails (port 465 uses SSL) |
 | `NOTIFY_EMAIL_FROM` | `SMTP_USERNAME` | Sender address |
+| `QBO_REALM_ID` | (off) | QuickBooks company ID. Turns QuickBooks export on |
+| `QBO_CLIENT_ID`, `QBO_CLIENT_SECRET` | | Your Intuit app's keys |
+| `QBO_REFRESH_TOKEN` | | First refresh token; later ones are kept in `QBO_TOKEN_FILE` |
+| `QBO_TOKEN_FILE` | `qbo_token.json` | Where the latest refresh token is saved |
+| `QBO_ENVIRONMENT` | `sandbox` | `sandbox` or `production` |
+| `QBO_EXPENSE_ACCOUNT` | | Expense account for bill lines: exact name or ID |
+| `QBO_CREATE_VENDORS` | `true` | Create missing vendors, or send those invoices to *Needs review* |
+| `QBO_HOME_CURRENCY` | `USD` | Invoices in another currency go to *Needs review* |
 | `STATE_BACKEND` | `sheet` | `sheet` (hidden `_state` tab) or `file` (`STATE_FILE`) |
 | `LOG_FILE` | `logs/drive_extractor.log` | Rotating log file. Leave empty for console only |
 | `LOG_LEVEL` | `INFO` | `DEBUG` shows more |
@@ -446,14 +577,22 @@ Google Cloud ([docs/DEPLOY.md](docs/DEPLOY.md#cost)).
 
 ```bash
 pip install -e ".[dev]"
-pytest                          # offline: Drive, Sheets and Claude are faked
+pytest                          # offline: Drive, Sheets, Claude and QuickBooks are faked
+node --test apps_script/gmail_to_drive.test.mjs   # email intake script, Gmail and Drive faked
 ```
 
 The offline suite runs every sample document through the full pipeline. It covers
 sorting, Sheet rows and formatting, the Log tab, idempotency (second run, a file put
-back in the inbox, a failed move, lost state, duplicate uploads), retry and give-up on
-temporary errors, bad credentials, every validation rule, the Claude request shape and
-error handling, and formula-injection escaping.
+back in the inbox, a failed move, lost state, duplicate uploads, the same invoice as a
+different file), retry and give-up on temporary errors, bad credentials, every validation
+rule, the Claude request shape and error handling, and formula-injection escaping.
+
+The QuickBooks tests run against an in-memory QuickBooks API. They cover:
+- bill lines and totals, and vendor matching
+- no duplicate bills on retry
+- refresh-token rotation and expired access tokens
+- rate limits and QuickBooks' validation errors
+- the whole pipeline with QuickBooks turned on
 
 To check the real model against the samples (costs a few cents):
 
@@ -475,6 +614,8 @@ Regenerate the samples with `python scripts/make_sample_pdfs.py`.
 | `Spreadsheet not found` | Share the Sheet with the service account as Editor (step 8). |
 | Files are written to the Sheet but not moved (`insufficientFilePermissions`) | The service account needs **Editor** on the inbox *and* both destination folders. If the destination folders are outside the inbox, share them too. In a Shared Drive, use **Content manager**. |
 | `Claude credentials were rejected` | Run `ant auth login`, or check `ANTHROPIC_API_KEY`. The run stops without touching any file. |
+| `QuickBooks rejected the app credentials or refresh token` | The refresh token expired (they lapse after a long period without use) or was replaced. Get a new one (QuickBooks step 3) and delete `qbo_token.json`. |
+| `No QuickBooks account named …` | `QBO_EXPENSE_ACCOUNT` must match the account name exactly, or use its ID. |
 | A file keeps coming back to *Processed* | It's already in `_state`. See "To run a file through again" above. |
 | Nothing happens | `LOG_LEVEL=DEBUG python -m drive_extractor run --once` and read `logs/drive_extractor.log`. |
 
@@ -493,7 +634,9 @@ src/drive_extractor/
   sheets.py         Sheets: tabs, rows, formula-safe cells
   state.py          processed-file tracking (hidden tab or JSON file)
   notify.py         Slack / email messages for Needs review
+  quickbooks.py     optional: invoices -> QuickBooks Online bills
   config.py         settings from .env
+apps_script/        optional Gmail -> Drive email intake (+ its tests)
 samples/            10 sample documents (fictional organizations and people)
 scripts/            sample and placeholder-image generators
 tests/              offline test suite + opt-in live Claude test
@@ -506,8 +649,12 @@ Dockerfile          container for the Cloud Run job
 
 - The service account can only see what you share with it. Share one folder and one
   Sheet, nothing else.
-- `service-account.json` and `.env` are in `.gitignore`. Keep them out of email and
-  chat.
+- `service-account.json`, `.env` and `qbo_token.json` are in `.gitignore`. Keep them
+  out of email and chat.
+- The QuickBooks app only gets the accounting scope for the one company you connect.
+  It creates vendors and bills; it never edits or deletes existing ones.
+- The email-intake script runs as you, inside your Google account, and only reads
+  messages with the label you choose.
 - Document contents are sent to the Claude API for extraction. Check that this fits
   your organization's data policies before processing sensitive records.
 - Extracted text is always written to the Sheet as plain text, so a malicious PDF

@@ -26,6 +26,16 @@ jobs:
       - name: Run offline tests (Drive, Sheets and Claude are faked; no secrets needed)
         run: pytest -v
 
+  apps-script:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Email intake script (Gmail and Drive are faked)
+        run: node --test apps_script/gmail_to_drive.test.mjs
+
   docker:
     runs-on: ubuntu-latest
     steps:

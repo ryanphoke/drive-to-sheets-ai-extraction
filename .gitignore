@@ -2,6 +2,8 @@
 .env
 service-account*.json
 *-credentials.json
+qbo_token.json
+qbo_token.json.tmp
 
 # runtime
 state.json
