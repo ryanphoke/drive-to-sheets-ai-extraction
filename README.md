@@ -435,20 +435,54 @@ verifies it.)
 
 **Setup (about 5 minutes):**
 
-1. **Label the emails.** In Gmail, create a label named `Invoices`. Add a filter that
-   applies it, for example *To: `you+invoices@gmail.com`* → *Apply the label: Invoices*.
-   Then send or forward invoices to `you+invoices@gmail.com`. (Gmail delivers
-   `+anything` addresses to your normal inbox.) A filter on the vendors' addresses works
-   too.
-2. **Add the script.** Go to <https://script.google.com>, click **New project**, and
-   replace the code with [apps_script/gmail_to_drive.gs](apps_script/gmail_to_drive.gs).
-   At the top, set `INBOX_FOLDER_ID` to the inbox folder's URL. Save.
-3. **Try it.** Choose `importInvoiceEmails` in the function menu and click **Run**.
-   Google asks you to allow access to Gmail and Drive: this is your own script, so
-   click through ("Advanced" → "Go to … (unsafe)" appears because the script isn't
-   published). The execution log says how many PDFs were saved.
-4. **Schedule it.** Choose `installTrigger` and click **Run**. The import now runs
-   every 5 minutes.
+1. **Tell the script which emails are invoices.** The script never reads your whole
+   inbox. It only looks at emails that carry a Gmail label named `Invoices`.
+
+   a. **Create the label.** In Gmail on the web, find **Labels** in the left sidebar
+      and click the **+** next to it. Type `Invoices` exactly and click **Create**.
+
+   b. **Get the label onto invoice emails automatically** with a Gmail filter. Pick
+      whichever fits:
+
+      - **A dedicated address (works for any vendor).** Gmail ignores anything after a
+        `+` in your address, so mail to `yourname+invoices@gmail.com` arrives in your
+        normal inbox, but a filter can still tell it apart. Click the sliders icon at
+        the right end of the Gmail search bar. In **To**, enter
+        `yourname+invoices@gmail.com` (your own address with `+invoices` added). Click
+        **Create filter** (not Search), tick **Apply the label**, choose **Invoices**,
+        and click **Create filter**. Then give vendors that address, or forward
+        invoices to it.
+      - **Known vendors.** Same steps, but fill in **From** instead, for example
+        `billing@vendor-one.com OR invoices@vendor-two.com`.
+
+      You can also apply the label by hand: open an email, click the label icon in the
+      toolbar, tick **Invoices**, and click **Apply**. This is the quickest way to test.
+
+   The label name must match `LABEL` at the top of the script (`Invoices` by default).
+   If it doesn't, the run stops with *There is no Gmail label named "Invoices"*. You
+   don't create `Invoices/Saved to Drive`; the script makes that one itself.
+2. **Add the script.** Go to <https://script.google.com> (signed in to the same Google
+   account as the Gmail inbox) and click **New project**. Delete the sample code, paste
+   in all of [apps_script/gmail_to_drive.gs](apps_script/gmail_to_drive.gs), and give
+   the project a name such as *Invoice email intake*. On the `INBOX_FOLDER_ID` line
+   near the top, replace `PASTE_THE_INBOX_FOLDER_URL_OR_ID` with the address of the
+   Drive inbox folder (open the folder in Drive and copy the URL from the address bar;
+   keep the quotes). This is the same folder as `INBOX_FOLDER_ID` in `.env`. Click the
+   save icon.
+3. **Try it.** Label a test email that has a PDF attached (for example, email yourself
+   a file from `samples/`). In the script editor, choose `importInvoiceEmails` in the
+   function menu next to **Debug** and click **Run**. The first time, Google asks for
+   permission: click **Review permissions**, choose your account, then **Advanced** →
+   **Go to *project name* (unsafe)** → **Allow**. The "unsafe" warning appears for any
+   script you write yourself that Google hasn't reviewed; it runs only in your
+   account. The execution log at the bottom should say *Saved 1 PDF(s) from 1
+   message(s).* The PDF is now in the Drive folder, and the email has the label
+   `Invoices/Saved to Drive`. The next pass of `python -m drive_extractor run` picks
+   the file up like any other upload.
+4. **Schedule it.** Choose `installTrigger` in the same menu and click **Run**. The
+   log says *importInvoiceEmails will run every 5 minutes.* From now on it runs on
+   Google's servers, with your computer off. To check or remove it, open the clock
+   icon (**Triggers**) in the script editor's left bar.
 
 How it behaves:
 
