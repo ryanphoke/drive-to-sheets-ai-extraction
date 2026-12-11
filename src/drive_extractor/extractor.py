@@ -48,6 +48,17 @@ Rules:
   the document is mostly unreadable.
 """
 
+HOUSE_RULES_INTRO = (
+    "House rules from the organization. Follow them, except that you must still never "
+    "guess or invent a value:"
+)
+
+
+def system_prompt(instructions: str = "") -> str:
+    """The fixed prompt, plus the organization's own rules (instructions.txt) if any."""
+    instructions = instructions.strip()
+    return f"{SYSTEM_PROMPT}\n{HOUSE_RULES_INTRO}\n{instructions}\n" if instructions else SYSTEM_PROMPT
+
 
 class TransientExtractionError(Exception):
     """A temporary problem (rate limit, network, server error). Retry later."""
@@ -78,18 +89,20 @@ class ClaudeExtractor:
         effort: str = "medium",
         refusal_fallback: bool = True,
         max_tokens: int = 16000,
+        instructions: str = "",
     ) -> None:
         self.client = client or anthropic.Anthropic()
         self.model = model
         self.effort = effort
         self.refusal_fallback = refusal_fallback
         self.max_tokens = max_tokens
+        self.system = system_prompt(instructions)
 
     def build_request(self, pdf_bytes: bytes, filename: str) -> dict[str, Any]:
         request: dict[str, Any] = {
             "model": self.model,
             "max_tokens": self.max_tokens,
-            "system": SYSTEM_PROMPT,
+            "system": self.system,
             "messages": [
                 {
                     "role": "user",

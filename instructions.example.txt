@@ -1,0 +1,13 @@
+# House rules for Claude: copy this file to instructions.txt and write your own.
+#
+# Plain English, one rule per line. Lines starting with # are ignored. The rules are
+# added to what Claude is told for every document, so you can change how documents
+# are read without touching any code. Test a change with:
+#     python -m drive_extractor extract path/to/a/sample.pdf
+#
+# Examples (remove the # to use one):
+# Dates on our documents are written day/month/year (we are a UK organization).
+# For invoices from Acme Supply, the invoice number is the "Ref" field at the top right.
+# Treat delivery notes as "other", even when they show prices.
+# If an invoice shows both a deposit and a balance due, use the full invoice total.
+# Write vendor names the way they appear in the letterhead, not the payment details.

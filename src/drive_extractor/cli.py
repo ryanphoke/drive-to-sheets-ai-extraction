@@ -29,7 +29,7 @@ from google.auth.transport.requests import Request as GoogleAuthRequest
 from google.oauth2 import service_account
 from googleapiclient.errors import HttpError
 
-from .config import ConfigError, Settings, quickbooks_from_env
+from .config import ConfigError, Settings, instructions_from_env, quickbooks_from_env
 from .drive import DriveClient
 from .extractor import ClaudeExtractor, FatalExtractionError
 from .logging_setup import setup_logging
@@ -64,8 +64,8 @@ def load_credentials(settings: Settings):
     return creds, email
 
 
-def make_extractor(model: str, effort: str, fallback: bool) -> ClaudeExtractor:
-    return ClaudeExtractor(model=model, effort=effort, refusal_fallback=fallback)
+def make_extractor(model: str, effort: str, fallback: bool, instructions: str = "") -> ClaudeExtractor:
+    return ClaudeExtractor(model=model, effort=effort, refusal_fallback=fallback, instructions=instructions)
 
 
 def make_exporter(qbo) -> BillExporter | None:
@@ -89,7 +89,8 @@ def build_pipeline(settings: Settings) -> Pipeline:
         needs_review=settings.needs_review_folder_id
         or drive.find_or_create_folder("Needs review", settings.inbox_folder_id),
     )
-    extractor = make_extractor(settings.claude_model, settings.claude_effort, settings.claude_refusal_fallback)
+    extractor = make_extractor(settings.claude_model, settings.claude_effort, settings.claude_refusal_fallback,
+                               settings.claude_instructions)
     return Pipeline(drive, sheets, extractor, state, folders, max_attempts=settings.max_attempts,
                     max_files_per_run=settings.max_files_per_run, accounting=make_exporter(settings.quickbooks))
 
@@ -250,6 +251,12 @@ def cmd_check(settings: Settings) -> int:
     else:
         _ok("QuickBooks export: off (optional, see README)")
 
+    if settings.instructions_source:
+        count = len(settings.claude_instructions.splitlines())
+        _ok(f"House rules for Claude: {count} line(s) from {settings.instructions_source}")
+    else:
+        _ok("House rules for Claude: none (optional, see instructions.example.txt)")
+
     channels = make_notifier(settings).channels
     _ok(f"Needs-review notifications: {', '.join(channels)} (send a test with: python -m drive_extractor test-notify)"
         if channels else "Needs-review notifications: off (optional, see README)")
@@ -266,6 +273,7 @@ def cmd_extract(path: Path, to_quickbooks: bool = False) -> int:
         os.getenv("CLAUDE_MODEL", "claude-opus-5-5"),
         os.getenv("CLAUDE_EFFORT", "medium"),
         os.getenv("CLAUDE_REFUSAL_FALLBACK", "true").lower() in ("1", "true", "yes", "on"),
+        instructions_from_env()[0],
     )
     if not path.is_file():
         print(f"File not found: {path}", file=sys.stderr)

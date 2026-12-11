@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from drive_extractor.config import ConfigError, extract_id
+from drive_extractor.config import ConfigError, extract_id, instructions_from_env
 from drive_extractor.drive import DriveFile
 from drive_extractor.schema import LOG_COLUMNS, LOG_TAB, STATE_TAB, TAB_NAMES, headers_for
 from drive_extractor.sheets import Formula, SheetWriter, hyperlink, to_cell
@@ -116,3 +116,45 @@ def test_extract_id_accepts_urls():
     assert extract_id("  1plainId  ") == "1plainId"
     assert extract_id("1x7Bnf_Kz-4AY?dmr=1&ec=wgc-drive-globalnav-goto") == "1x7Bnf_Kz-4AY"
     assert extract_id("1SheetId_x/edit#gid=0") == "1SheetId_x"
+
+
+# ---------------------------------------------------------------- house rules (instructions.txt)
+
+def test_house_rules_file_skips_comments_and_blank_lines(tmp_path, monkeypatch):
+    (tmp_path / "instructions.txt").write_text(
+        "# a comment\n\nDates are day/month.\n   # indented comment\nAcme's invoice number is the Ref field.\n",
+        encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("CLAUDE_INSTRUCTIONS", raising=False)
+    monkeypatch.delenv("CLAUDE_INSTRUCTIONS_FILE", raising=False)
+    text, source = instructions_from_env()
+    assert text == "Dates are day/month.\nAcme's invoice number is the Ref field."
+    assert source == "instructions.txt"
+
+
+def test_no_house_rules_file_is_fine(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("CLAUDE_INSTRUCTIONS", raising=False)
+    monkeypatch.delenv("CLAUDE_INSTRUCTIONS_FILE", raising=False)
+    assert instructions_from_env() == ("", None)
+
+
+def test_a_file_of_only_comments_counts_as_no_rules(tmp_path, monkeypatch):
+    (tmp_path / "instructions.txt").write_text("# Dates are day/month.\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("CLAUDE_INSTRUCTIONS", raising=False)
+    monkeypatch.delenv("CLAUDE_INSTRUCTIONS_FILE", raising=False)
+    assert instructions_from_env() == ("", None)
+
+
+def test_named_house_rules_file_must_exist(tmp_path, monkeypatch):
+    monkeypatch.delenv("CLAUDE_INSTRUCTIONS", raising=False)
+    monkeypatch.setenv("CLAUDE_INSTRUCTIONS_FILE", str(tmp_path / "missing.txt"))
+    with pytest.raises(ConfigError, match="does not exist"):
+        instructions_from_env()
+
+
+def test_house_rules_from_an_environment_variable(monkeypatch):
+    # For Cloud Run, where there's no file to edit: "\n" separates rules.
+    monkeypatch.setenv("CLAUDE_INSTRUCTIONS", r"Dates are day/month.\nUse the full total.")
+    assert instructions_from_env() == ("Dates are day/month.\nUse the full total.", "CLAUDE_INSTRUCTIONS")

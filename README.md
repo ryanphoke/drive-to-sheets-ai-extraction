@@ -94,6 +94,13 @@ flowchart LR
 | Line items (count + detail) | Household size, referral source | Summary (1–2 sentences) |
 | Notes | Emergency contact + phone, consent signed | Action required? Deadline |
 
+**For the people using it day to day:** [docs/RUNBOOK.md](docs/RUNBOOK.md) covers everyday use, handling
+*Needs review*, the changes you can make yourself, and what to do if something goes wrong.
+
+**Change how documents are read without touching code:** write your own rules in plain
+English in `instructions.txt` ("dates on our forms are day/month", "for Acme invoices the
+invoice number is the Ref field"). Start from [instructions.example.txt](instructions.example.txt).
+
 Need different fields, or receipts, W-9s or purchase orders?
 [docs/CUSTOMIZING.md](docs/CUSTOMIZING.md) shows how to add a field or a whole document
 type in two files.
@@ -534,6 +541,8 @@ All settings live in `.env`; see [.env.example](.env.example).
 | `ANTHROPIC_API_KEY` | (from `ant auth login`) | Claude API key |
 | `CLAUDE_MODEL` | `claude-opus-5-5` | Claude model |
 | `CLAUDE_EFFORT` | `medium` | `low` / `medium` / `high`. Use `high` for handwriting or poor scans |
+| `CLAUDE_INSTRUCTIONS_FILE` | `instructions.txt` | Your house rules for Claude, in plain English (optional; see `instructions.example.txt`) |
+| `CLAUDE_INSTRUCTIONS` | (empty) | The same rules as one setting, `\n` between rules. For Cloud Run, where there's no file to edit; overrides the file |
 | `CLAUDE_REFUSAL_FALLBACK` | `true` | If a safety filter declines a document, retry it on another model in the same call |
 | `POLL_INTERVAL_SECONDS` | `180` | Seconds between polls (minimum 30) |
 | `MAX_ATTEMPTS` | `3` | Temporary failures before a file goes to *Needs review* |
@@ -640,7 +649,8 @@ apps_script/        optional Gmail -> Drive email intake (+ its tests)
 samples/            10 sample documents (fictional organizations and people)
 scripts/            sample and placeholder-image generators
 tests/              offline test suite + opt-in live Claude test
-docs/               Cloud deployment, customizing guide, screenshots
+docs/               Cloud deployment, customizing guide, runbook for staff, screenshots
+instructions.example.txt   template for your plain-English house rules (copy to instructions.txt)
 Dockerfile          container for the Cloud Run job
 .github/workflows/  runs the tests on every push
 ```

@@ -10,6 +10,7 @@ import pytest
 
 from drive_extractor.extractor import (
     MAX_PDF_BYTES,
+    SYSTEM_PROMPT,
     ClaudeExtractor,
     FatalExtractionError,
     TransientExtractionError,
@@ -178,3 +179,19 @@ def test_schema_stays_under_the_union_limit():
         return 0
 
     assert count(EXTRACTION_SCHEMA) <= MAX_UNION_PARAMETERS
+
+
+def test_house_rules_are_added_to_the_system_prompt():
+    rules = "Dates on our documents are day/month/year."
+    extractor, messages = make(response(json.dumps(EXTRACTIONS["intake_form_maria_lopez.pdf"])), instructions=rules)
+    extractor.extract(PDF, "form.pdf")
+    system = messages.requests[0]["system"]
+    assert system.startswith(SYSTEM_PROMPT)
+    assert system.rstrip().endswith(rules)
+    assert "never" in system.split(SYSTEM_PROMPT)[1]   # the no-guessing rule still wins
+
+
+def test_no_house_rules_means_the_standard_prompt():
+    extractor, messages = make(response(json.dumps(EXTRACTIONS["intake_form_maria_lopez.pdf"])), instructions="  \n")
+    extractor.extract(PDF, "form.pdf")
+    assert messages.requests[0]["system"] == SYSTEM_PROMPT

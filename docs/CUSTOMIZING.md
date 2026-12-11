@@ -1,5 +1,26 @@
 # Adapting it to your documents
 
+## Changes you can make yourself, without code
+
+| Change | Where |
+|---|---|
+| How Claude reads your documents ("dates are day/month", "Acme's invoice number is the Ref field", "treat delivery notes as other") | `instructions.txt`, plain English, one rule per line. Copy [instructions.example.txt](../instructions.example.txt) to start |
+| Which folder is watched, which Sheet is written | `INBOX_FOLDER_ID`, `SPREADSHEET_ID` in `.env` |
+| Who is told about documents that need review | `NOTIFY_EMAIL_TO`, `SLACK_WEBHOOK_URL` in `.env` |
+| How often it checks | `POLL_INTERVAL_SECONDS` in `.env` (or the Cloud Scheduler schedule) |
+| Handwriting or poor scans | `CLAUDE_EFFORT=high` in `.env` |
+| QuickBooks expense account, sandbox or live company | `QBO_EXPENSE_ACCOUNT`, `QBO_ENVIRONMENT` in `.env` |
+| Which Gmail label is imported, how often | `LABEL`, `RUN_EVERY_MINUTES` at the top of the Apps Script |
+
+After changing `instructions.txt`, try it on one document first:
+`python -m drive_extractor extract path/to/sample.pdf`. Run `python -m drive_extractor check`
+to confirm the rules were picked up.
+
+The house rules change *how* existing fields are read. Adding a new field or a new type of
+document is a small code change, described below.
+
+---
+
 The three built-in document types (invoices, intake forms, letters) are examples.
 Each one is defined in two files:
 

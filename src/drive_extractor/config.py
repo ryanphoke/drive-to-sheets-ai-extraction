@@ -63,6 +63,8 @@ class Settings:
     slack_webhook_url: str | None = None
     smtp: SmtpSettings | None = None
     quickbooks: QuickBooksSettings | None = None
+    claude_instructions: str = ""
+    instructions_source: str | None = None
 
     @property
     def spreadsheet_url(self) -> str:
@@ -89,6 +91,7 @@ class Settings:
             raise ConfigError("STATE_BACKEND must be 'sheet' or 'file'")
         # In the cloud, logs go to stdout (and from there to Cloud Logging), not a file.
         log_file = os.getenv("LOG_FILE", "" if in_cloud else "logs/drive_extractor.log").strip()
+        instructions, instructions_source = instructions_from_env()
 
         return cls(
             service_account_file=Path(key_file).expanduser() if key_file else None,
@@ -109,7 +112,33 @@ class Settings:
             slack_webhook_url=os.getenv("SLACK_WEBHOOK_URL", "").strip() or None,
             smtp=_smtp_from_env(),
             quickbooks=quickbooks_from_env(),
+            claude_instructions=instructions,
+            instructions_source=instructions_source,
         )
+
+
+def read_instructions(path: Path) -> str:
+    """House rules for Claude: plain text, one rule per line; lines starting with # are ignored."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    return "\n".join(line.rstrip() for line in lines if line.strip() and not line.lstrip().startswith("#"))
+
+
+def instructions_from_env() -> tuple[str, str | None]:
+    """House rules from CLAUDE_INSTRUCTIONS (text) or CLAUDE_INSTRUCTIONS_FILE (default instructions.txt).
+
+    Returns the rules and where they came from (None if there are none).
+    """
+    inline = os.getenv("CLAUDE_INSTRUCTIONS", "").strip()
+    if inline:
+        return inline.replace("\\n", "\n"), "CLAUDE_INSTRUCTIONS"
+    named = os.getenv("CLAUDE_INSTRUCTIONS_FILE", "").strip()
+    path = Path(named or "instructions.txt").expanduser()
+    if not path.exists():
+        if named:
+            raise ConfigError(f"CLAUDE_INSTRUCTIONS_FILE is set but {path} does not exist")
+        return "", None
+    text = read_instructions(path)
+    return text, (str(path) if text else None)
 
 
 def quickbooks_from_env() -> QuickBooksSettings | None:
