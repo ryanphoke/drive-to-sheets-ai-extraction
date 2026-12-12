@@ -98,6 +98,8 @@ class FakeQuickBooks:
         if " from Account where Name" in statement:
             account_id = self.accounts.get(value)
             return {"Account": [{"Id": account_id, "Name": value, "AccountType": "Expense"}]} if account_id else {}
+        if " from Account where Classification = 'Expense'" in statement:
+            return {"Account": [{"Name": n} for n in self.accounts]} if self.accounts else {}
         if " from Account where Id" in statement:
             name = next((n for n, i in self.accounts.items() if i == value), None)
             return {"Account": [{"Id": value, "Name": name, "AccountType": "Expense"}]} if name else {}

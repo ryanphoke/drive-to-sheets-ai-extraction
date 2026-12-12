@@ -170,6 +170,12 @@ def test_missing_expense_account_stops_the_run(qbo_settings):
         exporter_for(FakeQuickBooks(), qbo_settings).export_invoice(record(), NORTHWIND, "link")
 
 
+def test_missing_expense_account_lists_the_choices(qbo_settings):
+    qbo_settings.expense_account = "Office Supplys"
+    with pytest.raises(QuickBooksSetupError, match="expense accounts: Office Supplies, Rent\\.$"):
+        exporter_for(FakeQuickBooks(), qbo_settings).check()
+
+
 def test_check_reports_company_and_account(qbo_settings):
     line = exporter_for(FakeQuickBooks(), qbo_settings).check()
     assert line == "QuickBooks company 'Sandbox Company_US_1' (sandbox); bills go to account 'Office Supplies'"

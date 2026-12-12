@@ -538,6 +538,11 @@ QuickBooks Online as a **bill**, ready to pay:
    *Accounting* scope, click **Get authorization code**, connect the sandbox company,
    then **Get tokens**. Copy the **Realm ID** into `QBO_REALM_ID` and the
    **Refresh Token** into `QBO_REFRESH_TOKEN`.
+
+   The Realm ID is the company ID, a long number. The Playground shows it next to the
+   authorization code once you've connected the company. You can also find it in
+   QuickBooks itself: with the company open, press
+   **Ctrl + Alt + ?** (Mac: **Ctrl + Option + ?**) to see the Company ID.
 4. **Choose the expense account.** Set `QBO_EXPENSE_ACCOUNT` to the exact name of an
    expense account in the company, for example `Office Expenses`, or to its ID.
 5. **Check and try it:**

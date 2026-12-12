@@ -217,6 +217,10 @@ class QuickBooksClient:
         accounts = rows.get("Account", [])
         return accounts[0] if accounts else None
 
+    def expense_account_names(self) -> list[str]:
+        rows = self.query("select Name from Account where Classification = 'Expense' maxresults 1000")
+        return sorted(account["Name"] for account in rows.get("Account", []))
+
     def bills_with_number(self, doc_number: str) -> list[dict]:
         return self.query(f"select Id, DocNumber, VendorRef from Bill where DocNumber = {_quote(doc_number)}").get("Bill", [])
 
@@ -259,9 +263,11 @@ class BillExporter:
     def _expense_account(self) -> dict:
         account = self.client.find_account(self.settings.expense_account)
         if not account:
+            names = self.client.expense_account_names()
+            listed = ("The company's expense accounts: " + ", ".join(names) + ".") if names else ""
             raise QuickBooksSetupError(
                 f"No QuickBooks account named '{self.settings.expense_account}'. "
-                "Set QBO_EXPENSE_ACCOUNT to an expense account's exact name or ID."
+                f"Set QBO_EXPENSE_ACCOUNT to an expense account's exact name or ID. {listed}".rstrip()
             )
         self._account_id = account["Id"]
         return account
