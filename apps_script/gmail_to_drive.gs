@@ -110,9 +110,12 @@ function searchName_(labelName) {
 }
 
 /** Accept a folder URL as well as a bare ID. */
+/** Accepts a folder URL, or an ID with anything after it (such as "?usp=sharing") dropped. */
 function folderId_(value) {
-  const match = String(value).match(/\/folders\/([A-Za-z0-9_-]+)/) || String(value).match(/[?&]id=([A-Za-z0-9_-]+)/);
-  return match ? match[1] : String(value).trim();
+  const text = String(value).trim();
+  const match = text.match(/\/folders\/([A-Za-z0-9_-]+)/) || text.match(/[?&]id=([A-Za-z0-9_-]+)/) ||
+                text.match(/^([A-Za-z0-9_-]+)/);
+  return match ? match[1] : text;
 }
 
 function forgetOld_(saved, nowMs) {

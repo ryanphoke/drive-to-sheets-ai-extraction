@@ -10,7 +10,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from .notify import SmtpSettings
-from .quickbooks import QuickBooksSettings
+from .quickbooks import QuickBooksSettings, normalize_vendor
 
 # Accept a full Drive/Sheets URL as well as a bare ID: clients usually paste the URL.
 _ID_PATTERNS = (
@@ -141,6 +141,20 @@ def instructions_from_env() -> tuple[str, str | None]:
     return text, (str(path) if text else None)
 
 
+def read_vendor_accounts(path: Path) -> dict[str, str]:
+    """vendor_accounts.txt: one "Vendor name = QuickBooks account" per line; # starts a comment."""
+    accounts: dict[str, str] = {}
+    for number, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        vendor, sep, account = (part.strip() for part in line.partition("="))
+        if not sep or not vendor or not account:
+            raise ConfigError(f'{path}, line {number}: expected "Vendor name = Account name", got "{line}"')
+        accounts[normalize_vendor(vendor)] = account
+    return accounts
+
+
 def quickbooks_from_env() -> QuickBooksSettings | None:
     """QuickBooks export is on when QBO_REALM_ID is set."""
     realm = os.getenv("QBO_REALM_ID", "").strip()
@@ -156,6 +170,11 @@ def quickbooks_from_env() -> QuickBooksSettings | None:
     environment = os.getenv("QBO_ENVIRONMENT", "sandbox").strip().lower()
     if environment not in ("sandbox", "production"):
         raise ConfigError("QBO_ENVIRONMENT must be 'sandbox' or 'production'")
+    named = os.getenv("QBO_VENDOR_ACCOUNTS_FILE", "").strip()
+    accounts_file = Path(named or "vendor_accounts.txt").expanduser()
+    if named and not accounts_file.exists():
+        raise ConfigError(f"QBO_VENDOR_ACCOUNTS_FILE is set to {named}, but there is no such file")
+    vendor_accounts = read_vendor_accounts(accounts_file) if accounts_file.exists() else {}
     return QuickBooksSettings(
         client_id=os.environ["QBO_CLIENT_ID"].strip(),
         client_secret=os.environ["QBO_CLIENT_SECRET"].strip(),
@@ -166,6 +185,9 @@ def quickbooks_from_env() -> QuickBooksSettings | None:
         token_file=token_file,
         create_vendors=_bool(os.getenv("QBO_CREATE_VENDORS"), True),
         home_currency=os.getenv("QBO_HOME_CURRENCY", "USD").strip().upper() or "USD",
+        attach_pdf=_bool(os.getenv("QBO_ATTACH_PDF"), True),
+        vendor_accounts=vendor_accounts,
+        vendor_accounts_source=str(accounts_file) if vendor_accounts else None,
     )
 
 

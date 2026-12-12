@@ -22,7 +22,7 @@ class FakeResponse:
 
 
 class FakeQuickBooks:
-    """Implements token refresh, CompanyInfo, Vendor, Account and Bill: just what the exporter uses."""
+    """Implements token refresh, CompanyInfo, Vendor, Account, Bill and uploads: just what the exporter uses."""
 
     def __init__(self, vendors: list[str] = (), accounts: dict[str, str] | None = None) -> None:
         self.valid_refresh_tokens = {"refresh-1"}
@@ -31,6 +31,8 @@ class FakeQuickBooks:
         self.vendors: list[dict] = []
         self.accounts = accounts if accounts is not None else {"Office Supplies": "7", "Rent": "8"}
         self.bills: list[dict] = []
+        self.attachments: list[dict] = []  # {"bill_id", "file_name", "content_type", "size"}
+        self.upload_fault: str | None = None  # set to make the next upload fail
         self.queries: list[str] = []
         self.token_calls = 0
         self.fail_next: list[FakeResponse] = []  # responses returned (in order) before normal handling
@@ -61,7 +63,8 @@ class FakeQuickBooks:
         self.access_tokens.add(access)
         return FakeResponse(200, {"access_token": access, "expires_in": 3600, "refresh_token": refresh})
 
-    def request(self, method: str, url: str, params=None, json=None, headers=None, timeout=None) -> FakeResponse:
+    def request(self, method: str, url: str, params=None, json=None, files=None, headers=None,
+                timeout=None) -> FakeResponse:
         if self.fail_next:
             return self.fail_next.pop(0)
         token = (headers or {}).get("Authorization", "").removeprefix("Bearer ")
@@ -84,8 +87,25 @@ class FakeQuickBooks:
             if not json.get("Line"):
                 return FakeResponse(400, {"Fault": {"Error": [{"Message": "Required param missing", "Detail": "Line"}]}})
             bill = {"Id": self._id(), **json}
+            names = {i: n for n, i in self.accounts.items()}
+            for line in bill["Line"]:  # QuickBooks fills in the account name
+                ref = line.get("AccountBasedExpenseLineDetail", {}).get("AccountRef", {})
+                if ref.get("value") in names:
+                    ref["name"] = names[ref["value"]]
             self.bills.append(bill)
             return FakeResponse(200, {"Bill": bill})
+        if method == "POST" and path == "upload":
+            import json as jsonlib
+
+            meta = jsonlib.loads(files["file_metadata_01"][1])
+            name, content, content_type = files["file_content_01"]
+            if self.upload_fault:
+                fault, self.upload_fault = self.upload_fault, None
+                return FakeResponse(200, {"AttachableResponse": [{"Fault": {"Error": [{"Message": fault}]}}]})
+            ref = meta["AttachableRef"][0]["EntityRef"]
+            assert ref["type"] == "Bill" and content_type == "application/pdf" and meta["FileName"] == name
+            self.attachments.append({"bill_id": ref["value"], "file_name": name, "size": len(content)})
+            return FakeResponse(200, {"AttachableResponse": [{"Attachable": {"Id": self._id(), "FileName": name}}]})
         raise AssertionError(f"unexpected call {method} {path}")
 
     def _query(self, statement: str) -> dict:
@@ -103,6 +123,11 @@ class FakeQuickBooks:
         if " from Account where Id" in statement:
             name = next((n for n, i in self.accounts.items() if i == value), None)
             return {"Account": [{"Id": value, "Name": name, "AccountType": "Expense"}]} if name else {}
+        if " from Bill where VendorRef" in statement:
+            assert "orderby TxnDate desc" in statement
+            found = sorted((b for b in self.bills if b["VendorRef"]["value"] == value),
+                           key=lambda b: b.get("TxnDate", ""), reverse=True)
+            return {"Bill": found[:1]} if found else {}
         if " from Bill where DocNumber" in statement:
             found = [b for b in self.bills if b["DocNumber"] == value]
             return {"Bill": found} if found else {}

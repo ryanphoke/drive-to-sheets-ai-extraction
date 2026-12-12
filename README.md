@@ -433,6 +433,30 @@ app to set up. (A Python Gmail connector would need either a Google Workspace ad
 grant domain-wide access, or an OAuth app whose tokens expire every 7 days until Google
 verifies it.)
 
+**First, choose which mailbox the script runs in.** Google's permission screen for the
+script covers the *whole* mailbox it runs in ("read, compose, send and delete your
+email"). The script only reads labeled emails and adds a label, but you decide how much
+it could see:
+
+| Option | Cost | What the script can see |
+|---|---|---|
+| **A. Your own mailbox**, with a label (the steps below as written) | Free | Your whole mailbox |
+| **B. A separate free Gmail account just for invoices.** Create one (e.g. `acmeinvoices@gmail.com`). In your main Gmail, add it under *Settings → See all settings → Forwarding and POP/IMAP → Add a forwarding address* (the new account receives a confirmation code), then make a filter for invoices with *Forward it to* that address. Do the steps below while signed in to the new account | Free | Only forwarded invoices |
+| **C. A dedicated Google Workspace user** (e.g. `invoices@yourcompany.com`). Vendors send there, or your main mailbox forwards there. Do the steps below as that user | One Workspace seat | Only that mailbox; stays under your company's admin controls |
+
+B or C means the script never touches your real inbox, and your documents stay in
+accounts you own, not on a third-party parsing service. Notes for Google Workspace:
+
+- An **alias** or **Google Group** address (free) still delivers into a person's
+  mailbox, so on its own it doesn't keep the script out of that mailbox. Combine it with
+  B or C.
+- For option B, your Workspace admin must allow automatic forwarding to outside
+  addresses (Admin console → Apps → Google Workspace → Gmail → End User Access → Automatic forwarding). At a small business that's
+  usually the owner.
+- In options B and C every email in that mailbox is an invoice, so in step 1 a filter
+  that labels *everything* works: in the filter's **Has the words** box, enter
+  `has:attachment`.
+
 **Setup (about 5 minutes):**
 
 1. **Tell the script which emails are invoices.** The script never reads your whole
@@ -511,7 +535,17 @@ QuickBooks Online as a **bill**, ready to pay:
   (set `QBO_CREATE_VENDORS=false` to send those invoices to *Needs review* instead).
 - **Lines:** one bill line per invoice line item, plus a "Sales tax" line, when the
   items add up to the total to the cent. Otherwise there is one line for the total.
-  Lines are booked to the expense account you choose.
+- **Category (expense account),** in this order:
+  1. the account listed for that vendor in `vendor_accounts.txt`, if there is one;
+  2. otherwise the account on the vendor's most recent bill in QuickBooks. If your
+     bookkeeper moves a vendor's bill to another category, the next bill follows;
+  3. otherwise `QBO_EXPENSE_ACCOUNT`.
+
+  The Log tab says which one was used, e.g. *"Meals and Entertainment, as on the
+  vendor's last bill"*.
+- **The original PDF is attached to the bill**, so whoever opens it in QuickBooks sees
+  the invoice itself (`QBO_ATTACH_PDF=false` turns this off). If the upload fails, the
+  bill is kept and the Log tab says the PDF wasn't attached.
 - **Never posted twice:** before creating a bill it looks for one with the same
   invoice number and vendor. A retry after a crash or a network error finds it instead
   of creating another.
@@ -544,7 +578,15 @@ QuickBooks Online as a **bill**, ready to pay:
    QuickBooks itself: with the company open, press
    **Ctrl + Alt + ?** (Mac: **Ctrl + Option + ?**) to see the Company ID.
 4. **Choose the expense account.** Set `QBO_EXPENSE_ACCOUNT` to the exact name of an
-   expense account in the company, for example `Office Expenses`, or to its ID.
+   expense account in the company, for example `Office Expenses`, or to its ID. Not
+   sure of the names? Put anything there and run `python -m drive_extractor check`: it
+   lists the company's expense accounts.
+
+   Optional: to give some vendors their own category, copy
+   [vendor_accounts.example.txt](vendor_accounts.example.txt) to `vendor_accounts.txt`
+   and add a line per vendor, such as `Greenleaf Catering = Meals and Entertainment`.
+   Vendor names match the same way as above ("Inc.", "Co." and capitals don't matter).
+   `check` confirms every account in the file exists.
 5. **Check and try it:**
 
    ```bash
@@ -562,8 +604,24 @@ Keep that file with the program, and out of git (it's in `.gitignore`). On Cloud
 container's disk isn't kept between runs, so run QuickBooks export from a computer or VM
 for now, or store the token in Secret Manager (not built yet).
 
-For a real company, create **Production** keys in the developer portal, connect the real
-company in the Playground, and set `QBO_ENVIRONMENT=production`.
+**Going live with a real company.** Development keys only work with sandbox companies.
+For a real one, the app needs **production keys**, and Intuit releases those only after
+you complete its *app assessment questionnaire*, even for a private app used by one
+company. Plan an hour or two plus Intuit's review:
+
+1. In the developer portal, open the app → **Keys and credentials** → **Production**.
+   Fill in the app details. Intuit asks for a few URLs (privacy policy, end-user
+   agreement, host domain, launch and disconnect pages); for a private app these can be
+   simple pages on your own website.
+2. Complete the questionnaire (about 30 minutes: how the app uses and stores data,
+   security, error handling) and submit it.
+3. Once approved, copy the production Client ID and Secret into `.env`, set
+   `QBO_ENVIRONMENT=production`, get a refresh token for the real company in the OAuth
+   Playground (choose the production keys there), and update `QBO_REALM_ID`.
+4. Run `check`, then process one invoice and look at the bill before leaving it running.
+
+The Intuit app should belong to the business itself (its own developer account), so it
+doesn't depend on whoever set it up.
 
 ---
 
@@ -595,9 +653,11 @@ All settings live in `.env`; see [.env.example](.env.example).
 | `QBO_REFRESH_TOKEN` | | First refresh token; later ones are kept in `QBO_TOKEN_FILE` |
 | `QBO_TOKEN_FILE` | `qbo_token.json` | Where the latest refresh token is saved |
 | `QBO_ENVIRONMENT` | `sandbox` | `sandbox` or `production` |
-| `QBO_EXPENSE_ACCOUNT` | | Expense account for bill lines: exact name or ID |
+| `QBO_EXPENSE_ACCOUNT` | | Default expense account for bill lines: exact name or ID |
 | `QBO_CREATE_VENDORS` | `true` | Create missing vendors, or send those invoices to *Needs review* |
 | `QBO_HOME_CURRENCY` | `USD` | Invoices in another currency go to *Needs review* |
+| `QBO_ATTACH_PDF` | `true` | Attach the invoice PDF to each new bill |
+| `QBO_VENDOR_ACCOUNTS_FILE` | `vendor_accounts.txt` | Per-vendor categories, one `Vendor = Account` per line (optional) |
 | `STATE_BACKEND` | `sheet` | `sheet` (hidden `_state` tab) or `file` (`STATE_FILE`) |
 | `LOG_FILE` | `logs/drive_extractor.log` | Rotating log file. Leave empty for console only |
 | `LOG_LEVEL` | `INFO` | `DEBUG` shows more |
@@ -663,7 +723,7 @@ Regenerate the samples with `python scripts/make_sample_pdfs.py`.
 | Files are written to the Sheet but not moved (`insufficientFilePermissions`) | The service account needs **Editor** on the inbox *and* both destination folders. If the destination folders are outside the inbox, share them too. In a Shared Drive, use **Content manager**. |
 | `Claude credentials were rejected` | Run `ant auth login`, or check `ANTHROPIC_API_KEY`. The run stops without touching any file. |
 | `QuickBooks rejected the app credentials or refresh token` | The refresh token expired (they lapse after a long period without use) or was replaced. Get a new one (QuickBooks step 3) and delete `qbo_token.json`. |
-| `No QuickBooks account named …` | `QBO_EXPENSE_ACCOUNT` must match the account name exactly, or use its ID. |
+| `No QuickBooks account named …` | `QBO_EXPENSE_ACCOUNT` (or the account in `vendor_accounts.txt`) must match the account name exactly, or use its ID. The message lists the company's expense accounts. |
 | A file keeps coming back to *Processed* | It's already in `_state`. See "To run a file through again" above. |
 | Nothing happens | `LOG_LEVEL=DEBUG python -m drive_extractor run --once` and read `logs/drive_extractor.log`. |
 
@@ -690,6 +750,7 @@ scripts/            sample and placeholder-image generators
 tests/              offline test suite + opt-in live Claude test
 docs/               Cloud deployment, customizing guide, runbook for staff, screenshots
 instructions.example.txt   template for your plain-English house rules (copy to instructions.txt)
+vendor_accounts.example.txt  template for per-vendor QuickBooks categories (copy to vendor_accounts.txt)
 Dockerfile          container for the Cloud Run job
 .github/workflows/  runs the tests on every push
 ```

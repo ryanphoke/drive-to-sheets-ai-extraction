@@ -34,7 +34,8 @@ Every few minutes it looks in your **Inbox** folder on Google Drive. Each new PD
 | Who gets the "needs review" message | `NOTIFY_EMAIL_TO` / `SLACK_WEBHOOK_URL` in `.env` |
 | How often it checks | `POLL_INTERVAL_SECONDS` in `.env`, or the Cloud Scheduler schedule |
 | Handwritten or poor-quality scans | `CLAUDE_EFFORT=high` in `.env` |
-| QuickBooks expense account | `QBO_EXPENSE_ACCOUNT` in `.env` |
+| QuickBooks default expense account | `QBO_EXPENSE_ACCOUNT` in `.env` |
+| A vendor's bills land in the wrong QuickBooks category | Correct the category on that vendor's latest bill in QuickBooks; the next bill follows it. To fix it for good, add the vendor to `vendor_accounts.txt`, e.g. `Greenleaf Catering = Meals and Entertainment` |
 | Gmail label to import | `LABEL` at the top of the Apps Script |
 
 After any change, run `python -m drive_extractor check`. Every line should say **OK**. After changing `instructions.txt`, try one document: `python -m drive_extractor extract sample.pdf`.

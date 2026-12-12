@@ -58,7 +58,7 @@ def test_creates_vendor_and_an_itemized_bill_that_matches_the_invoice_total(qbo_
     assert [v["DisplayName"] for v in fake.vendors] == ["Northwind Office Supply Co."]
     assert fake.vendors[0]["BillAddr"] == {"Line1": "77 Commerce Way, Eugene, OR 97402"}
     (bill,) = fake.bills
-    assert note == f"QuickBooks bill {bill['Id']} created for Northwind Office Supply Co."
+    assert note == f"QuickBooks bill {bill['Id']} created for Northwind Office Supply Co. (default account)"
     assert bill["VendorRef"] == {"value": fake.vendors[0]["Id"]}
     assert bill["DocNumber"] == "INV-20417"
     assert (bill["TxnDate"], bill["DueDate"]) == ("2026-11-03", "2026-12-03")
@@ -69,7 +69,7 @@ def test_creates_vendor_and_an_itemized_bill_that_matches_the_invoice_total(qbo_
         ("Sales tax", 66.07),
     ]
     assert round(sum(line["Amount"] for line in bill["Line"]), 2) == 866.97
-    assert all(line["AccountBasedExpenseLineDetail"]["AccountRef"] == {"value": "7"} for line in bill["Line"])
+    assert all(line["AccountBasedExpenseLineDetail"]["AccountRef"]["value"] == "7" for line in bill["Line"])
     assert NORTHWIND in bill["PrivateNote"]
 
 
@@ -161,7 +161,7 @@ def test_expense_account_can_be_given_by_id(qbo_settings):
     qbo_settings.expense_account = "8"
     fake = FakeQuickBooks()
     exporter_for(fake, qbo_settings).export_invoice(record(), NORTHWIND, "link")
-    assert fake.bills[0]["Line"][0]["AccountBasedExpenseLineDetail"]["AccountRef"] == {"value": "8"}
+    assert fake.bills[0]["Line"][0]["AccountBasedExpenseLineDetail"]["AccountRef"]["value"] == "8"
 
 
 def test_missing_expense_account_stops_the_run(qbo_settings):
@@ -178,7 +178,7 @@ def test_missing_expense_account_lists_the_choices(qbo_settings):
 
 def test_check_reports_company_and_account(qbo_settings):
     line = exporter_for(FakeQuickBooks(), qbo_settings).check()
-    assert line == "QuickBooks company 'Sandbox Company_US_1' (sandbox); bills go to account 'Office Supplies'"
+    assert line == "QuickBooks company 'Sandbox Company_US_1' (sandbox); default account 'Office Supplies'"
 
 
 # --------------------------------------------------------------------------- auth and errors
@@ -283,6 +283,8 @@ def test_pipeline_posts_only_valid_invoices(qbo_env):
     assert summary.counts == {"processed": 6, "needs_review": 4}  # same sorting as without QuickBooks
     assert sorted(b["DocNumber"] for b in fake.bills) == ["GL-1182", "INV-20417"]  # not BP-5531 (bad totals)
     assert "QuickBooks bill" in log_reason(spreadsheet, NORTHWIND)
+    assert sorted(a["file_name"] for a in fake.attachments) == [GREENLEAF, NORTHWIND]  # the PDFs from Drive
+    assert log_reason(spreadsheet, NORTHWIND).endswith("; PDF attached")
 
 
 def test_pipeline_temporary_quickbooks_error_retries_without_duplicates(qbo_env):
@@ -300,7 +302,9 @@ def test_pipeline_temporary_quickbooks_error_retries_without_duplicates(qbo_env)
 
 def test_pipeline_quickbooks_refusal_goes_to_review_with_the_row_kept(qbo_env):
     pipeline, drive, spreadsheet, fake = qbo_env
-    pipeline.extractor.responses[NORTHWIND]["invoice"]["currency"] = "CAD"
+    changed = json.loads(json.dumps(pipeline.extractor.responses[NORTHWIND]))  # don't edit the shared copy
+    changed["invoice"]["currency"] = "CAD"
+    pipeline.extractor.responses[NORTHWIND] = changed
 
     pipeline.run_once()
 
@@ -317,3 +321,99 @@ def test_pipeline_bad_quickbooks_credentials_stop_the_run(qbo_env, qbo_settings)
     with pytest.raises(QuickBooksSetupError):
         pipeline.run_once()
     assert len(drive.in_folder("inbox")) >= 1  # the remaining files wait for the fix
+
+
+# --------------------------------------------------------------------------- categories
+
+def accounts_of(bill: dict) -> set[str]:
+    return {line["AccountBasedExpenseLineDetail"]["AccountRef"]["value"] for line in bill["Line"]}
+
+
+def test_vendor_accounts_file_sets_the_category(qbo_settings):
+    qbo_settings.vendor_accounts = {normalize_vendor("Northwind Office Supply"): "Rent"}
+    qbo_settings.vendor_accounts_source = "vendor_accounts.txt"
+    fake = FakeQuickBooks()
+    note = exporter_for(fake, qbo_settings).export_invoice(record(), NORTHWIND, "link")
+    assert accounts_of(fake.bills[0]) == {"8"}
+    assert "(Rent, from vendor_accounts.txt)" in note
+
+
+def test_follows_the_category_on_the_vendors_last_bill(qbo_settings):
+    # A bookkeeper moved Northwind's earlier bill to Rent; the next bill follows.
+    fake = FakeQuickBooks(vendors=["Northwind Office Supply Co."])
+    fake.bills.append({"Id": "1", "DocNumber": "INV-1", "TxnDate": "2026-10-01",
+                       "VendorRef": {"value": fake.vendors[0]["Id"]},
+                       "Line": [{"AccountBasedExpenseLineDetail": {"AccountRef": {"value": "8", "name": "Rent"}}}]})
+    fake.bills.append({"Id": "2", "DocNumber": "INV-0", "TxnDate": "2026-01-01",
+                       "VendorRef": {"value": fake.vendors[0]["Id"]},
+                       "Line": [{"AccountBasedExpenseLineDetail": {"AccountRef": {"value": "7"}}}]})
+    note = exporter_for(fake, qbo_settings).export_invoice(record(), NORTHWIND, "link")
+    assert accounts_of(fake.bills[-1]) == {"8"}
+    assert "(Rent, as on the vendor's last bill)" in note
+
+
+def test_an_item_based_last_bill_falls_back_to_the_default(qbo_settings):
+    fake = FakeQuickBooks(vendors=["Northwind Office Supply Co."])
+    fake.bills.append({"Id": "1", "DocNumber": "INV-1", "TxnDate": "2026-10-01",
+                       "VendorRef": {"value": fake.vendors[0]["Id"]},
+                       "Line": [{"ItemBasedExpenseLineDetail": {"ItemRef": {"value": "3"}}}]})
+    exporter_for(fake, qbo_settings).export_invoice(record(), NORTHWIND, "link")
+    assert accounts_of(fake.bills[-1]) == {"7"}
+
+
+def test_check_rejects_an_unknown_account_in_the_vendor_file(qbo_settings):
+    qbo_settings.vendor_accounts = {normalize_vendor("Greenleaf Catering"): "Meals"}
+    qbo_settings.vendor_accounts_source = "vendor_accounts.txt"
+    with pytest.raises(QuickBooksSetupError, match=r"No QuickBooks account named 'Meals' \(vendor_accounts.txt\)"):
+        exporter_for(FakeQuickBooks(), qbo_settings).check()
+
+
+def test_check_counts_the_vendor_file(qbo_settings):
+    qbo_settings.vendor_accounts = {"a": "Rent", "b": "Office Supplies"}
+    qbo_settings.vendor_accounts_source = "vendor_accounts.txt"
+    line = exporter_for(FakeQuickBooks(), qbo_settings).check()
+    assert line.endswith("; 2 vendor(s) with their own account (vendor_accounts.txt)")
+
+
+def test_vendor_accounts_file_is_read_from_env(tmp_path, monkeypatch):
+    path = tmp_path / "accounts.txt"
+    path.write_text("# comments are ignored\n\nGreenleaf Catering Inc. = Meals and Entertainment\n", encoding="utf-8")
+    for name, value in {"QBO_REALM_ID": "1", "QBO_CLIENT_ID": "a", "QBO_CLIENT_SECRET": "b",
+                        "QBO_REFRESH_TOKEN": "c", "QBO_EXPENSE_ACCOUNT": "Office Expenses",
+                        "QBO_VENDOR_ACCOUNTS_FILE": str(path)}.items():
+        monkeypatch.setenv(name, value)
+    settings = quickbooks_from_env()
+    assert settings.vendor_accounts == {normalize_vendor("Greenleaf Catering"): "Meals and Entertainment"}
+    path.write_text("Greenleaf Catering Meals\n", encoding="utf-8")
+    with pytest.raises(ConfigError, match="line 1: expected"):
+        quickbooks_from_env()
+    monkeypatch.setenv("QBO_VENDOR_ACCOUNTS_FILE", str(tmp_path / "missing.txt"))
+    with pytest.raises(ConfigError, match="no such file"):
+        quickbooks_from_env()
+
+
+# --------------------------------------------------------------------------- PDF attachment
+
+def test_attaches_the_pdf_to_the_new_bill(qbo_settings):
+    fake = FakeQuickBooks()
+    note = exporter_for(fake, qbo_settings).export_invoice(record(), NORTHWIND, "link", pdf=b"%PDF-1.4 test")
+    assert fake.attachments == [{"bill_id": fake.bills[0]["Id"], "file_name": NORTHWIND, "size": 13}]
+    assert note.endswith("; PDF attached")
+
+
+def test_a_failed_attachment_keeps_the_bill_and_says_so(qbo_settings):
+    fake = FakeQuickBooks()
+    fake.upload_fault = "File too large"
+    note = exporter_for(fake, qbo_settings).export_invoice(record(), NORTHWIND, "link", pdf=b"%PDF")
+    assert len(fake.bills) == 1 and fake.attachments == []
+    assert note.endswith("; PDF not attached (File too large)")
+
+
+def test_attachment_can_be_turned_off_and_is_not_repeated_for_an_existing_bill(qbo_settings):
+    fake = FakeQuickBooks()
+    qbo_settings.attach_pdf = False
+    exporter_for(fake, qbo_settings).export_invoice(record(), NORTHWIND, "link", pdf=b"%PDF")
+    assert fake.attachments == []
+    qbo_settings.attach_pdf = True
+    note = exporter_for(fake, qbo_settings).export_invoice(record(), NORTHWIND, "link", pdf=b"%PDF")
+    assert "already exists" in note and fake.attachments == []

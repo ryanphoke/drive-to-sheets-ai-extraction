@@ -198,7 +198,7 @@ class Pipeline:
             # The row is already on the Sheet, so a retry after a temporary error only
             # re-tries this step, and the exporter never posts the same invoice twice.
             try:
-                reason += "; " + self.accounting.export_invoice(record, file.name, file.link)
+                reason += "; " + self.accounting.export_invoice(record, file.name, file.link, pdf=pdf)
             except QuickBooksExportError as exc:
                 return Outcome(NEEDS_REVIEW, f"On the Invoices tab, but not sent to {self.accounting.name}: {exc}",
                                validation.doc_type)

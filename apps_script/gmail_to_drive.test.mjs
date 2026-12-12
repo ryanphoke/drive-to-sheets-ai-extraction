@@ -200,3 +200,18 @@ test('label names are converted to Gmail search syntax', () => {
   assert.equal(w.context.searchName_('Invoices/Saved to Drive'), 'invoices-saved-to-drive');
   assert.equal(w.context.folderId_('1AbC_d-9'), '1AbC_d-9');
 });
+
+test('folder IDs are taken from URLs and pasted IDs with extra text', () => {
+  const w = world();
+  const id = '1x7BnfHzOw4PVQJ2ougWrEP_Nh_iKy4AY';
+  for (const pasted of [
+    id,
+    ` ${id} `,
+    `${id}?dmr=1&ec=wgc-drive-globalnav-goto`,
+    `https://drive.google.com/drive/folders/${id}?usp=sharing`,
+    `https://drive.google.com/drive/u/0/folders/${id}`,
+    `https://drive.google.com/open?id=${id}`,
+  ]) {
+    assert.equal(w.context.folderId_(pasted), id, pasted);
+  }
+});

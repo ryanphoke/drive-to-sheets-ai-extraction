@@ -8,6 +8,10 @@ Each invoice that passes validation becomes one bill:
 - **Lines:** one per line item when the items add up to the subtotal, plus a "Sales tax"
   line, so the bill total always equals the invoice total. Otherwise there is a single
   line for the total.
+- **Category (expense account):** from vendor_accounts.txt if the vendor is listed there;
+  otherwise the category on the vendor's most recent bill in QuickBooks, so a bookkeeper's
+  correction is followed from then on; otherwise QBO_EXPENSE_ACCOUNT.
+- **The original PDF** is attached to the bill (QBO_ATTACH_PDF=false turns this off).
 - **No duplicate bills:** before creating a bill, it looks for one with the same invoice
   number and vendor. A retry after a crash or a network error never posts the invoice
   twice.
@@ -25,7 +29,7 @@ import json
 import logging
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
@@ -73,6 +77,10 @@ class QuickBooksSettings:
     token_file: Path = Path("qbo_token.json")
     create_vendors: bool = True
     home_currency: str = "USD"
+    attach_pdf: bool = True
+    # normalized vendor name -> account name or ID, from vendor_accounts.txt
+    vendor_accounts: dict[str, str] = field(default_factory=dict)
+    vendor_accounts_source: str | None = None
 
 
 def normalize_vendor(name: str) -> str:
@@ -159,23 +167,24 @@ class QuickBooksClient:
 
     # --- requests
     def _request(self, method: str, path: str, *, params: dict | None = None, body: dict | None = None,
-                 retry_auth: bool = True) -> dict:
+                 files: dict | None = None, retry_auth: bool = True) -> dict:
         if not self._access_token or self.clock() >= self._expires_at:
             self._refresh()
         try:
+            extra = {"files": files} if files is not None else {"json": body}
             response = self.session.request(
                 method,
                 f"{self.base}/{path}",
                 params={**(params or {}), "minorversion": MINOR_VERSION},
-                json=body,
                 headers={"Authorization": f"Bearer {self._access_token}", "Accept": "application/json"},
-                timeout=30,
+                timeout=60 if files is not None else 30,
+                **extra,
             )
         except requests.RequestException as exc:
             raise QuickBooksTransientError(f"Cannot reach QuickBooks: {exc}") from exc
         if response.status_code == 401 and retry_auth:
             self._access_token = None  # expired early or revoked: refresh once and retry
-            return self._request(method, path, params=params, body=body, retry_auth=False)
+            return self._request(method, path, params=params, body=body, files=files, retry_auth=False)
         if response.status_code == 401:
             raise QuickBooksSetupError("QuickBooks refused the access token after a refresh")
         if response.status_code == 403:
@@ -227,6 +236,23 @@ class QuickBooksClient:
     def create_bill(self, body: dict) -> dict:
         return self._request("POST", "bill", body=body)["Bill"]
 
+    def latest_bill_for_vendor(self, vendor_id: str) -> dict | None:
+        bills = self.query(f"select * from Bill where VendorRef = {_quote(vendor_id)} "
+                           "orderby TxnDate desc maxresults 1").get("Bill", [])
+        return bills[0] if bills else None
+
+    def attach_pdf(self, bill_id: str, file_name: str, pdf: bytes) -> str:
+        """Upload a PDF and attach it to a bill. Returns the attachment's ID."""
+        meta = {"AttachableRef": [{"EntityRef": {"type": "Bill", "value": bill_id}}],
+                "FileName": file_name, "ContentType": "application/pdf"}
+        files = {"file_metadata_01": (None, json.dumps(meta), "application/json"),
+                 "file_content_01": (file_name, pdf, "application/pdf")}
+        result = self._request("POST", "upload", files=files).get("AttachableResponse", [{}])[0]
+        if "Fault" in result:
+            errors = result["Fault"].get("Error", [{}])
+            raise QuickBooksExportError(" ".join(p for p in (errors[0].get("Message"), errors[0].get("Detail")) if p))
+        return result.get("Attachable", {}).get("Id", "?")
+
 
 def _fault_message(response: requests.Response) -> str:
     try:
@@ -248,7 +274,8 @@ class BillExporter:
         self.client = client
         self.settings = settings
         self._vendors: dict[str, dict] | None = None  # normalized name -> vendor
-        self._account_id: str | None = None
+        self._account_id: str | None = None  # QBO_EXPENSE_ACCOUNT, looked up once
+        self._accounts: dict[str, dict] = {}  # vendor_accounts.txt value -> account
 
     @property
     def name(self) -> str:
@@ -258,7 +285,39 @@ class BillExporter:
         """Connect, and confirm the expense account exists. Returns a one-line description."""
         company = self.client.company_name()
         account = self._expense_account()
-        return f"QuickBooks company '{company}' ({self.settings.environment}); bills go to account '{account['Name']}'"
+        line = f"QuickBooks company '{company}' ({self.settings.environment}); default account '{account['Name']}'"
+        if self.settings.vendor_accounts:
+            for value in sorted(set(self.settings.vendor_accounts.values())):
+                self._named_account(value)
+            line += (f"; {len(self.settings.vendor_accounts)} vendor(s) with their own account "
+                     f"({self.settings.vendor_accounts_source})")
+        return line
+
+    def _named_account(self, name_or_id: str) -> dict:
+        if name_or_id not in self._accounts:
+            account = self.client.find_account(name_or_id)
+            if not account:
+                names = self.client.expense_account_names()
+                listed = ("The company's expense accounts: " + ", ".join(names) + ".") if names else ""
+                raise QuickBooksSetupError(
+                    f"No QuickBooks account named '{name_or_id}' ({self.settings.vendor_accounts_source}). {listed}".rstrip()
+                )
+            self._accounts[name_or_id] = account
+        return self._accounts[name_or_id]
+
+    def _account_for(self, vendor: dict, vendor_name: str) -> tuple[str, str]:
+        """The expense account for this vendor's bill, and where the choice came from."""
+        listed = self.settings.vendor_accounts.get(normalize_vendor(vendor_name)) or \
+            self.settings.vendor_accounts.get(normalize_vendor(vendor["DisplayName"]))
+        if listed:
+            account = self._named_account(listed)
+            return account["Id"], f"{account['Name']}, from {self.settings.vendor_accounts_source}"
+        previous = self.client.latest_bill_for_vendor(vendor["Id"])
+        for line in (previous or {}).get("Line", []):
+            ref = line.get("AccountBasedExpenseLineDetail", {}).get("AccountRef", {})
+            if ref.get("value"):
+                return ref["value"], f"{ref.get('name') or 'account ' + ref['value']}, as on the vendor's last bill"
+        return self._account_id, "default account"  # type: ignore[return-value]
 
     def _expense_account(self) -> dict:
         account = self.client.find_account(self.settings.expense_account)
@@ -285,7 +344,8 @@ class BillExporter:
         self._vendors[key] = vendor
         return vendor
 
-    def export_invoice(self, record: dict[str, Any], source_name: str, source_link: str) -> str:
+    def export_invoice(self, record: dict[str, Any], source_name: str, source_link: str,
+                       pdf: bytes | None = None) -> str:
         """Create the bill (or find the one already created). Returns a note for the Log tab."""
         vendor_name = (record.get("vendor_name") or "").strip()
         number = (record.get("invoice_number") or "").strip()
@@ -309,10 +369,11 @@ class BillExporter:
             if bill.get("VendorRef", {}).get("value") == vendor["Id"]:
                 return f"QuickBooks bill {bill['Id']} already exists, not created again"
 
+        account_id, account_note = self._account_for(vendor, vendor_name)
         body: dict[str, Any] = {
             "VendorRef": {"value": vendor["Id"]},
             "DocNumber": doc_number,
-            "Line": self._lines(record, total),
+            "Line": self._lines(record, total, account_id),
             "PrivateNote": f"Imported from {source_name} ({source_link})"[:4000],
         }
         if record.get("invoice_date"):
@@ -320,28 +381,39 @@ class BillExporter:
         if record.get("due_date"):
             body["DueDate"] = record["due_date"]
         bill = self.client.create_bill(body)
-        log.info("%s: QuickBooks bill %s created (%s, %.2f)", source_name, bill["Id"], vendor["DisplayName"], total)
-        return f"QuickBooks bill {bill['Id']} created for {vendor['DisplayName']}"
+        log.info("%s: QuickBooks bill %s created (%s, %.2f, %s)", source_name, bill["Id"], vendor["DisplayName"],
+                 total, account_note)
+        note = f"QuickBooks bill {bill['Id']} created for {vendor['DisplayName']} ({account_note})"
+        if pdf and self.settings.attach_pdf:
+            # The bill exists either way; a failed upload is reported, not retried.
+            try:
+                self.client.attach_pdf(bill["Id"], source_name, pdf)
+                note += "; PDF attached"
+            except QuickBooksError as exc:
+                log.warning("%s: bill %s created, but the PDF was not attached: %s", source_name, bill["Id"], exc)
+                note += f"; PDF not attached ({exc})"
+        return note
 
-    def _line(self, amount: float, description: str) -> dict[str, Any]:
+    @staticmethod
+    def _line(amount: float, description: str, account_id: str) -> dict[str, Any]:
         return {
             "DetailType": "AccountBasedExpenseLineDetail",
             "Amount": round(amount, 2),
             "Description": description[:4000],
-            "AccountBasedExpenseLineDetail": {"AccountRef": {"value": self._account_id}},
+            "AccountBasedExpenseLineDetail": {"AccountRef": {"value": account_id}},
         }
 
-    def _lines(self, record: dict[str, Any], total: float) -> list[dict[str, Any]]:
+    def _lines(self, record: dict[str, Any], total: float, account_id: str) -> list[dict[str, Any]]:
         """Itemized lines when they reconcile to the total, otherwise one line for the total."""
         items = record.get("line_items_detail") or []
         amounts = [_number(i.get("amount")) for i in items]
         tax = _number(record.get("tax")) or 0.0
         if items and all(a is not None for a in amounts):
-            lines = [self._line(a, (i.get("description") or "Item").strip() or "Item")  # type: ignore[arg-type]
+            lines = [self._line(a, (i.get("description") or "Item").strip() or "Item", account_id)  # type: ignore[arg-type]
                      for i, a in zip(items, amounts)]
             if tax:
-                lines.append(self._line(tax, "Sales tax"))
+                lines.append(self._line(tax, "Sales tax", account_id))
             # Exact to the cent: the bill must total what the vendor is owed.
             if abs(sum(line["Amount"] for line in lines) - total) < 0.005:
                 return lines
-        return [self._line(total, f"Invoice {record.get('invoice_number')}")]
+        return [self._line(total, f"Invoice {record.get('invoice_number')}", account_id)]

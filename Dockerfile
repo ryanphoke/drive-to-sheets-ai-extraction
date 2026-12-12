@@ -12,6 +12,7 @@ COPY pyproject.toml README.md LICENSE ./
 COPY src ./src
 # House rules for Claude, if the client has written any (the glob makes the file optional).
 COPY instructions.example.txt instructions.tx[t] ./
+COPY vendor_accounts.example.txt vendor_accounts.tx[t] ./
 RUN pip install . && rm -rf build && useradd --create-home --uid 10001 app
 
 USER app

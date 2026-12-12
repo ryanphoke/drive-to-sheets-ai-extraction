@@ -1,0 +1,17 @@
+# Per-vendor categories for QuickBooks bills (optional).
+# Copy this file to vendor_accounts.txt and edit it. One vendor per line:
+#
+#     Vendor name = QuickBooks account name (or account ID)
+#
+# Vendor names match like everywhere else: capitals, punctuation and endings like
+# "Inc." or "Co." don't matter. Account names must match QuickBooks exactly;
+# `python -m drive_extractor check` lists them if one is wrong.
+#
+# Vendors not listed here get the category on their most recent bill in QuickBooks,
+# or QBO_EXPENSE_ACCOUNT if they have none.
+#
+# Lines starting with # are ignored. Examples:
+#
+# Greenleaf Catering = Meals and Entertainment
+# Brightline Printing = Stationery & Printing
+# Oakridge Properties = Rent or Lease

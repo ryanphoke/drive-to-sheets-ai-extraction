@@ -9,7 +9,9 @@
 | Who is told about documents that need review | `NOTIFY_EMAIL_TO`, `SLACK_WEBHOOK_URL` in `.env` |
 | How often it checks | `POLL_INTERVAL_SECONDS` in `.env` (or the Cloud Scheduler schedule) |
 | Handwriting or poor scans | `CLAUDE_EFFORT=high` in `.env` |
-| QuickBooks expense account, sandbox or live company | `QBO_EXPENSE_ACCOUNT`, `QBO_ENVIRONMENT` in `.env` |
+| QuickBooks default expense account, sandbox or live company | `QBO_EXPENSE_ACCOUNT`, `QBO_ENVIRONMENT` in `.env` |
+| A vendor's QuickBooks category | Change the category on one of the vendor's bills in QuickBooks: the next bill follows it. Or list the vendor in `vendor_accounts.txt` (copy [vendor_accounts.example.txt](../vendor_accounts.example.txt)) |
+| Attach the invoice PDF to bills, or not | `QBO_ATTACH_PDF` in `.env` |
 | Which Gmail label is imported, how often | `LABEL`, `RUN_EVERY_MINUTES` at the top of the Apps Script |
 
 After changing `instructions.txt`, try it on one document first:

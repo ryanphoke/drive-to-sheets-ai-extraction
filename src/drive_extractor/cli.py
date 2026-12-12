@@ -291,7 +291,8 @@ def cmd_extract(path: Path, to_quickbooks: bool = False) -> int:
     if to_quickbooks and validation.ok and validation.doc_type == "invoice":
         try:
             exporter = make_exporter(quickbooks_from_env())
-            quickbooks = (exporter.export_invoice(validation.record, path.name, str(path.resolve())) if exporter
+            quickbooks = (exporter.export_invoice(validation.record, path.name, str(path.resolve()),
+                                                    pdf=path.read_bytes()) if exporter
                           else "not configured: set QBO_REALM_ID and the other QBO_* settings")
         except (QuickBooksError, ConfigError) as exc:
             quickbooks = f"not sent: {exc}"
